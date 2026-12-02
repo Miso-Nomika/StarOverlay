@@ -18,8 +18,8 @@ dotnet publish (Join-Path $root 'src\StarOverlay.App\StarOverlay.App.csproj') -c
     -p:EmbedPayload=true -p:DebugType=none -p:Version=$Version -o $out
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $name = if ($Dev) { "StarOverlay-$Version-dev.exe" } else { "StarOverlay-$Version.exe" }
-# earlier builds (any version) are removed: only this one stays
-Get-ChildItem $release -Filter 'StarOverlay*.exe*' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+# earlier builds of the same kind (any version) are removed: a release build and a development build can stay side by side
+Get-ChildItem $release -Filter 'StarOverlay*.exe*' -File -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like '*-dev.exe*') -eq [bool]$Dev } | Remove-Item -Force
 $exe = Join-Path $release $name
 Copy-Item (Join-Path $out 'StarOverlay.App.exe') $exe -Force
 (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() + "  $name" | Set-Content -Encoding ASCII ($exe + '.sha256')
