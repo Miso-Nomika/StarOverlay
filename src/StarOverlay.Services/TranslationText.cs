@@ -18,10 +18,9 @@ public static partial class TranslationText
     private static partial Regex Spaces();
 
     /// <summary>
-    /// Added after the user's prompt for every translator (the prompt itself stays as the user wrote it), so the model translates the chat line instead of
-    /// answering or explaining it, and answers in Korean.
+    /// Added after the user's prompt for every translator (the prompt itself stays as the user wrote it): only what the &lt;chat&gt; block is. How to translate is up to the prompt.
     /// </summary>
-    public const string Instruction = "<chat> 안의 글은 번역할 게임 채팅입니다. 그 글에 대답하거나 설명하지 말고, 다른 언어(영어 등)를 쓰지 말고, 한국어 번역문만 출력하세요.";
+    public const string Instruction = "<chat> 안의 글은 게임 입력 채팅입니다.";
 
     const string Open = "<chat>", Close = "</chat>";
 
