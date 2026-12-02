@@ -79,7 +79,9 @@ static class HeldSkillRepeater
         public float LogAt;           // development log: one line every half second while the key is down without a hold
         public Bound[] Bindings = Array.Empty<Bound>(); // the keys the game's CURRENT key setting binds to the action (read again every second)
         public float BindingsAt = -10f;
-        public string BindingText = "";
+#if DEV_TOOLS
+        public string BindingText = ""; // the key setting as text, for the development log only
+#endif
     }
 
     /// <summary>A key or mouse button the game's current key setting binds to an action, with the modifier key it needs (0: none).</summary>
@@ -373,7 +375,9 @@ static class HeldSkillRepeater
         {
             var list = input.GetInputBindingList(input.GetActiveFirstSchemeId(), action);
             var bindings = new List<Bound>();
+#if DEV_TOOLS
             var text = "";
+#endif
             if (list != null)
                 for (var i = 0; i < list.Count; i++)
                 {
@@ -392,19 +396,27 @@ static class HeldSkillRepeater
                                 bound = new Bound { Key = (KeyCode)id, Vk = VirtualKey((KeyCode)id), Modifier = single.Modifier };
                             else if (single.DeviceType == EInputDeviceType.Mouse && id >= 0 && id <= 6)
                                 bound = new Bound { Mouse = true, Key = KeyCode.Mouse0 + id, Vk = id switch { 0 => 0x01, 1 => 0x02, 2 => 0x04, 3 => 0x05, 4 => 0x06, _ => 0 }, Modifier = single.Modifier };
+#if DEV_TOOLS
                             text += $"{(text.Length > 0 ? " " : "")}{single.DeviceType}:{id}{(single.Modifier != 0 ? "+mod" + single.Modifier : "")}";
+#endif
                             if (bound != null) bindings.Add(bound);
                         }
                     }
                 }
 
             watch.Bindings = bindings.ToArray();
+#if DEV_TOOLS
             watch.BindingText = text.Length > 0 ? text : "none";
+#endif
         }
         catch (Exception e)
         {
             watch.Bindings = Array.Empty<Bound>();
+#if DEV_TOOLS
             watch.BindingText = "unreadable: " + e.Message;
+#else
+            _ = e;
+#endif
         }
     }
 
