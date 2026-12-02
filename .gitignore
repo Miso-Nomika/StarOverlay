@@ -7,11 +7,7 @@ artifacts/
 local/
 
 # working notes and the checks of this PC (they are not shipped)
-TODO.md
-기능명세서.md
 작업현황.md
-CLAUDE.md
-AGENTS.md
 tests/
 
 # editors, shortcuts, logs, databases
