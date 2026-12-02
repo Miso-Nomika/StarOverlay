@@ -2,11 +2,12 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace StarOverlay.App.ViewModels;
 
+/// <summary>Where a plugin of the library is for the chosen game: not applied yet, deactivated (not loaded, not listed in the game) or activated (listed in the game's system window, where it is switched on and off).</summary>
 public enum PluginPresence
 {
     LibraryOnly,
-    Disabled,
-    Enabled,
+    Inactive,
+    Active,
 }
 
 public sealed class LibraryRowViewModel
@@ -33,9 +34,8 @@ public sealed class LibraryRowViewModel
 
     public string ActionLabel => Presence switch
     {
-        PluginPresence.Enabled => "끄기",
-        PluginPresence.Disabled => "켜기",
-        _ => "적용",
+        PluginPresence.Active => "비활성화",
+        _ => "활성화",
     };
 
     public IRelayCommand ActCommand { get; }

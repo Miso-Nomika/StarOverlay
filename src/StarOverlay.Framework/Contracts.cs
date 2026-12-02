@@ -31,6 +31,34 @@ public interface IPluginContext
     IPluginSettings Settings { get; }
 
     ISettingRegistry Controls { get; }
+
+    /// <summary>Asks the game for something: run Lua in the game, or a named game operation (<see cref="IGameCommands"/>).</summary>
+    IGameCommands Game { get; }
+}
+
+/// <summary>What a game request gave back: <paramref name="Ok"/> and the text of the answer (the Lua result, or why it failed).</summary>
+public sealed record GameResult(bool Ok, string Result);
+
+/// <summary>
+/// Requests to the game, carried out by the in-game agent on the game's main thread. Every request ends with a <see cref="GameResult"/> and never throws:
+/// no game connected, the game's Lua not up yet, no answer within 5 seconds, an unknown name or an error in the game all come back as <c>Ok = false</c>
+/// with the reason. When the plugin is unloaded its waiting requests end as failed ("취소됨") and a late answer is dropped.
+/// </summary>
+public interface IGameCommands
+{
+    /// <summary>
+    /// Runs <paramref name="code"/> in the game's own Lua state (only once the game's Lua is up). The result is what the code returns, as text
+    /// (<c>tostring</c>; empty when it returns nothing); an error in the code comes back as <c>Ok = false</c> with the Lua message.
+    /// </summary>
+    Task<GameResult> RunLua(string code);
+
+    /// <summary>
+    /// A named game operation (the agent keeps the game details, so the name stays when the game changes):
+    /// "preset.apply" (args "mind:&lt;n&gt;" or "char:&lt;n&gt;": switch to that 심상 / 캐릭터 preset; result ok, changed = unsaved changes in the game, failed),
+    /// "party.accept" / "party.reject" (args the application id), "map.open-position" (args "&lt;channel&gt;|&lt;message id&gt;|&lt;n-th position of the message&gt;":
+    /// opens the game's map at a position shared in chat), "lua" (the same as <see cref="RunLua"/>).
+    /// </summary>
+    Task<GameResult> Run(string name, string args = "");
 }
 
 public interface IPluginLog
@@ -55,7 +83,14 @@ public sealed record MeterRowView(
     bool Syrup = false,
     string CuisineEffect = "",
     string SyrupEffect = "",
-    IReadOnlyList<RowAction>? Actions = null);
+    IReadOnlyList<RowAction>? Actions = null,
+    int Height = 0,     // the height of this row in pixels (0: the height of the list), for a thinner row among the others
+    int BackColor = 0,  // the colour behind the bar (0: the usual faint white), with BackOpacity in percent (0: the usual 6)
+    int BackOpacity = 0,
+    int FillOpacity = 0, // how solid the bar is in percent (0: the usual 55)
+    int StripeColor = 0, // a thin stripe of this colour at the left edge of the row (0: none)
+    int Gap = -1,       // the space under the row in pixels (-1: the usual 2)
+    bool RichName = false); // the name may carry text tags (the plugin has made them safe)
 
 /// <summary>A button at the end of a list row: pressing it asks the service to run <paramref name="Key"/> ("accept:&lt;id&gt;" and the like). <paramref name="Icon"/> ("check" or "cross") is drawn on the button instead of the text <paramref name="Label"/>.</summary>
 public sealed record RowAction(string Label, string Key, int Color, string Icon = "");
@@ -120,13 +155,26 @@ public sealed record IconView(
     string State = "",
     string Group = "");
 
-public sealed record EditFieldView(string Name, string Label, string Value, bool Toggle);
+/// <summary>
+/// A field of an edited row: a button that sends the op "field" with <paramref name="Name"/> (lit while a <paramref name="Toggle"/> is "on"). A <paramref name="Stepper"/> shows "▼ label value ▲" instead:
+/// the arrows send the op "field" with "&lt;name&gt;:down" and "&lt;name&gt;:up", the value itself is not pressed.
+/// </summary>
+public sealed record EditFieldView(string Name, string Label, string Value, bool Toggle, bool Stepper = false);
 
-public sealed record EditRowView(string Key, string Name, string Image, IReadOnlyList<EditFieldView> Fields);
+/// <summary>
+/// One line of a checklist under an edited row: the picture and name, and whether it is checked. <paramref name="Group"/> names the checklist the line belongs to when a row has
+/// several: the field "choices:&lt;group&gt;" opens the lines of that group (the field "choices" opens the lines without a group), and a press of such a line comes back as the
+/// value "&lt;group&gt;:&lt;key&gt;" of the choice op (just "&lt;key&gt;" without a group). <paramref name="Order"/> above zero is the place of a checked line in the order of its group: the line shows
+/// the number and up / down buttons, which come back as the ops "choice-up" and "choice-down" with the same value.
+/// </summary>
+public sealed record EditChoiceView(string Key, string Name, string Image, bool On, string Group = "", int Order = 0);
+
+/// <summary>A row of an editor; <paramref name="Choices"/> (when given) is a checklist the window opens under the row when the user presses its "choices" field (or "choices:&lt;group&gt;" for the lines of one group).</summary>
+public sealed record EditRowView(string Key, string Name, string Image, IReadOnlyList<EditFieldView> Fields, IReadOnlyList<EditChoiceView>? Choices = null);
 
 public sealed record EditCandidateView(string Key, string Name, string Image, string Detail);
 
-/// <summary>What the user did in an editor widget: Action = add, delete, up, down or field; Key = the row; Value = the field name (field) or empty.</summary>
+/// <summary>What the user did in an editor widget: Action = add, delete, up, down, field or choice; Key = the row; Value = the field name (field), the key of the checklist line (choice) or empty.</summary>
 public sealed record EditOp(string Action, string Key, string Value);
 
 public interface IUiRegistry
@@ -143,7 +191,10 @@ public interface IUiRegistry
         string title,
         Func<IReadOnlyList<EditRowView>> rows,
         Func<IReadOnlyList<EditCandidateView>> candidates,
-        Action<EditOp> changed);
+        Action<EditOp> changed,
+        string candidatesTitle = "",
+        string candidatesEmpty = "",
+        string keypadTitle = "");
 
     void AddLabel(string id, string title, Func<string> text);
 
@@ -163,6 +214,12 @@ public interface IUiRegistry
         Func<string, bool>? delete = null,
         Func<IReadOnlyList<EncounterHead>>? heads = null,
         Func<string, EncounterView?>? open = null);
+
+    /// <summary>
+    /// The size the window of the plugin starts with, as a share of the screen (0..1 of its width and of its height), until the player moves or resizes it.
+    /// Without it the window gets the common size of its kind (chat, list or meter, other).
+    /// </summary>
+    void SetDefaultSize(double width, double height);
 }
 
 public interface IPluginSettings
@@ -171,6 +228,9 @@ public interface IPluginSettings
 
     void Set(string key, string value);
 }
+
+/// <summary>A coloured line under a setting. <paramref name="Color"/> is "#RRGGBB".</summary>
+public sealed record SettingStatus(string Text, string Color);
 
 public interface ISettingRegistry
 {
@@ -183,6 +243,39 @@ public interface ISettingRegistry
     void AddChoice(string key, string label, IReadOnlyList<string> choices, string defaultValue);
 
     void AddToggle(string key, string label, bool defaultValue, Action<bool>? changed);
+
+    /// <summary>The setting <paramref name="key"/> depends on the toggle <paramref name="toggleKey"/> (both of this plugin): it is only shown in the settings window while that toggle is on.</summary>
+    void ShowWhen(string key, string toggleKey);
+
+    /// <summary>
+    /// The setting <paramref name="key"/> is only shown while the setting <paramref name="otherKey"/> (of this plugin) has the value <paramref name="value"/>
+    /// (<paramref name="equal"/> false: while it has any other value).
+    /// </summary>
+    void ShowWhen(string key, string otherKey, string value, bool equal = true);
+
+    /// <summary>As the one-value form, for several values: shown while <paramref name="otherKey"/> has one of them (<paramref name="equal"/> false: none of them).</summary>
+    void ShowWhen(string key, string otherKey, IReadOnlyList<string> values, bool equal = true);
+
+    /// <summary>
+    /// A secret text (an API key): stored encrypted for the Windows user (never as plain text on disk, never logged), shown whole in the settings window so it can be
+    /// checked, and typed in a small window of the service ("입력하기"). <paramref name="changed"/> gets the new plain text. With <paramref name="register"/> the row also has a "등록" button.
+    /// </summary>
+    void AddSecret(string key, string label, Action<string>? changed = null, Action? register = null);
+
+    /// <summary>A live coloured line under the setting <paramref name="key"/> (for example the result of a check); nothing is drawn while it gives null or empty text.</summary>
+    void Status(string key, Func<SettingStatus?> status);
+
+    /// <summary>A live label for the button of the button setting <paramref name="key"/> (instead of "실행"), for example a sign-in that turns into "로그아웃".</summary>
+    void ButtonText(string key, Func<string> text);
+
+    /// <summary>How the choices of the setting <paramref name="key"/> read in the list (the stored value stays the choice itself), for example a choice that shows extra detail.</summary>
+    void ChoiceLabels(string key, Func<string, string> label);
+
+    /// <summary>A heading that groups the settings added after it (until the next heading): the settings window draws it as a bar and puts the settings of the group under it, set in.</summary>
+    void AddGroup(string key, string label);
+
+    /// <summary>A line of grey text under the setting <paramref name="key"/> (short: it makes the row taller).</summary>
+    void Hint(string key, string text);
 
     void AddButton(string key, string label, Action press);
 

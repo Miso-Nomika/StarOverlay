@@ -182,6 +182,9 @@ public sealed partial class GameCapture
         }
     }
 
+    /// <summary>The Korean name of a scene for a shared position in chat (the game's scene table, else the Korean name list); empty when not known.</summary>
+    internal static string PlaceName(int sceneId) => LocalizeScene(_scenesKo, sceneId, _scenes.GetValueOrDefault(sceneId, ""));
+
     /// <summary>The game writes the time as Unix seconds (or milliseconds); null when it is missing.</summary>
     static DateTime? SaidAt(long stamp)
     {

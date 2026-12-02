@@ -7,6 +7,11 @@
     <RootNamespace>StarOverlay.Game</RootNamespace>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(DevTools)' == 'true'">
+    <!-- a development build (build/release.ps1 -Dev) carries the packet viewer; a release build does not -->
+    <DefineConstants>$(DefineConstants);DEV_TOOLS</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <EmbeddedResource Include="Data\ImagineSeed.json">
       <LogicalName>StarOverlay.Game.Data.ImagineSeed.json</LogicalName>
@@ -27,6 +32,7 @@
     <ProjectReference Include="..\StarOverlay.Core\StarOverlay.Core.csproj" />
     <ProjectReference Include="..\StarOverlay.Ingame.Protocol\StarOverlay.Ingame.Protocol.csproj" />
     <ProjectReference Include="..\StarOverlay.Framework\StarOverlay.Framework.csproj" />
+    <ProjectReference Include="..\StarOverlay.Services\StarOverlay.Services.csproj" />
     <ProjectReference Include="..\..\third_party\BPSR-ZDPSLib\BPSR-ZDPSLib.csproj" />
   </ItemGroup>
 

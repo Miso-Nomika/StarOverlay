@@ -6,7 +6,7 @@ namespace StarOverlay.Game.Ingame;
 /// <summary>Turns a plugin's fight records into the small lists the in-game settings window shows.</summary>
 public static class RecordMapper
 {
-    public const int MaxHeads = 60;
+    public const int MaxHeads = 5000; // the heads are sent once when the records tab opens (or after a delete), not in every snapshot: a few hundred short lines; the list draws only the rows in view
     public const int MaxPlayers = 24;
     public const int MaxSkills = 40;
     public const int MaxSamples = 120;

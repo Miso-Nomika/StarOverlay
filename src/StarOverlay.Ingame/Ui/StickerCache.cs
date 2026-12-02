@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using StarOverlay.Ingame.Protocol;
@@ -32,10 +32,17 @@ static class StickerCache
     public static void Poll()
     {
         if (Time.realtimeSinceStartup < _next) return;
-        _next = Time.realtimeSinceStartup + 0.2f;
+        _next = Time.realtimeSinceStartup + 0.2f; // the fallback: a line is asked for at once when it arrives (Look), this catches what could not be asked for then (the client's list was not read yet)
+        Look(GameChatUi.Lines);
+    }
+
+    /// <summary>
+    /// Asks the game's loader for the pictures of the sticker lines that have none yet. Called when the chat lines arrive (so the load starts at once, not at the next poll) and by <see cref="Poll"/>.
+    /// </summary>
+    internal static void Look(List<ChatLineDto> lines)
+    {
         try
         {
-            var lines = GameChatUi.Lines;
             if (lines == null) return;
             // the same lines and the same pictures as at the last look: nothing new to ask for (the names are read with a pattern match, line by line)
             var signature = (lines, lines.Count, Version);
@@ -53,6 +60,7 @@ static class StickerCache
             StickerLoader.Prepare();
             StickerLoader.Watch();
             foreach (var name in wanted) StickerLoader.Request(name);
+            if (!StickerLoader.Ready) _looked = default; // the client's list or the game is not ready yet: asked again at the next look, not only when another line comes
         }
         catch (Exception e)
         {
@@ -99,7 +107,7 @@ static class StickerCache
     internal static void Diag(string text)
     {
 #if DEV_TOOLS
-        if (text == _lastDiag || _diagBlocks >= 400) return;
+        if (text == _lastDiag || _diagBlocks >= 1500) return;
         _lastDiag = text;
         _diagBlocks++;
         var folder = System.IO.Path.Combine(Plugin.GameRoot, "bpsr", "state");

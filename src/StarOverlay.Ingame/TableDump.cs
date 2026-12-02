@@ -28,7 +28,12 @@ static class TableDump
         new("SceneTable", ["Id", "Name"]),
         new("DungeonsTable", ["Id", "SceneID", "PlayType", "DungeonTypeName"]),
         new("TargetTable", ["Id", "TargetType", "TargetDes"]),
+#if DEV_TOOLS
+        // development build: more of the monster table, to see what tells a monster that is not really on the map (like 33404) from a real one
+        new("MonsterTable", ["Id", "MonsterType", "Name", "ModelID", "MonsterSizeType", "TargetSelectWeight", "Tags", "HudInScreen", "IsNotGround", "DefaultCamp", "MonsterLogicLevel", "BodyDuration", "UIHiddenDis"]),
+#else
         new("MonsterTable", ["Id", "MonsterType"]),
+#endif
         new("ItemTable", ["Id", "Name", "Quality", "Description", "Icon"]),
         new("EquipTable", ["Id", "EquipPart", "EquipProfession", "AdvancedAttrLibId"]),
         new("EquipAttrLibTable", ["Id", "AttrLibId", "AttrEffect"]),

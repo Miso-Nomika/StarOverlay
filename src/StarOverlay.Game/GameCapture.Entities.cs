@@ -411,8 +411,20 @@ public sealed partial class GameCapture
         if (!_bosses.Contains(monster.Id)) return;
         if (!LiveCombat.Encounters) return;
         if (!_fighters.Values.Any(fighter => fighter.Damage > 0)) return;
+        if (AnotherBossFights(monster)) return; // another boss is still alive: the fight goes on until the last one is dead
         monster.Closed = true;
         LiveCombat.ScheduleEncounterEnd(TimeSpan.FromSeconds(3), EncounterEndKind.BossKill);
+    }
+
+    /// <summary>
+    /// Whether another boss of the place has been seen alive and is not dead yet (the guild hunt has two). Killing one of them does not end the fight, so the record is not closed (and the meter not started anew) until the last one dies.
+    /// A boss that was never seen alive does not count, and a place with one boss ends at its kill as before.
+    /// </summary>
+    bool AnotherBossFights(Monster dead)
+    {
+        foreach (var other in _monsters.Values)
+            if (!ReferenceEquals(other, dead) && other.Id > 0 && other.SeenAlive && !other.Dead && _bosses.Contains(other.Id)) return true;
+        return false;
     }
 
     Monster TakeMonster(long uuid)

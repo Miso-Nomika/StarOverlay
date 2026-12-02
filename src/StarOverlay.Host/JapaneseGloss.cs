@@ -70,7 +70,10 @@ internal static class JapaneseGloss
         if (!showTranslation) return (romaji, "");
         if (Korean.TryGetValue(text, out var korean) && korean.Length > 0) return (romaji, korean);
         if (at.Ticks >= Volatile.Read(ref _afterTicks))
-            QwenTranslator.Request(text);
+        {
+            if (CloudTranslation.Selected is not null) CloudTranslator.Request(text); // a cloud translator picked: the local llama-server is not started
+            else QwenTranslator.Request(text);
+        }
         return (romaji, "");
     }
 }

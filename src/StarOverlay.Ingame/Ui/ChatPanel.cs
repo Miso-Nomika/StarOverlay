@@ -51,6 +51,7 @@ internal sealed class ChatPanel
     readonly Image[] _railBack = new Image[ChannelCount + 1];
     readonly Image[] _railIcon = new Image[ChannelCount + 1];
     int _tabSeen;
+    int _blockSeen;
     // rail button -> the game's tab picture (all, world, guild, party, local, newbie); whispers have none of their own
     static readonly int[] RailToTab = { 0, 4, 1, 2, -1, 3, 5 };
     float _nextLine;
@@ -277,6 +278,7 @@ internal sealed class ChatPanel
         GameChatInput.WorldNumber = _world;
 
         GameChatUi.Lines = widget.Lines; // the sticker copier reads the same lines
+        StickerCache.Look(widget.Lines); // the pictures of new sticker lines are asked for now, not at the next poll
         GameChatInput.Anchor = _root.GetComponent<RectTransform>(); // the game input bar trial sits under this panel
         _w = w;
         _h = h;
@@ -400,6 +402,7 @@ internal sealed class ChatPanel
         var shown = new List<ChatLineDto>();
         foreach (var line in _widget.Lines)
         {
+            if (GameBlockList.Contains(line.CharId)) continue; // a player blocked in the game: the game keeps none of their messages in any channel
             var bit = ChannelBit(line.Channel);
             if (bit < 0 || (_mask & (1 << bit)) != 0) shown.Add(line);
         }
@@ -416,7 +419,8 @@ internal sealed class ChatPanel
         _lastCount = shown.Count;
         _lastTail = tail;
 
-        var signature = $"{StickerCache.Version}|{_world}|{_mask}|{(int)_offset}|{(int)_w}|{(int)_h}|{_size}|{_gap}|{shown.Count}|{tail}|{(shown.Count == 0 ? "" : shown[^1].Translation.Length + ":" + shown[^1].Roman.Length)}|{JoinGloss(shown)}";
+        if (System.Linq.Enumerable.Any(shown, line => line.Text.IndexOf("<sprite=", StringComparison.Ordinal) >= 0)) GameSprites.Find(); // the game's emoji need its sprite asset
+        var signature = $"{StickerCache.Version}|{GameSprites.Version}|{_world}|{_mask}|{(int)_offset}|{(int)_w}|{(int)_h}|{_size}|{_gap}|{shown.Count}|{tail}|{(shown.Count == 0 ? "" : shown[^1].Translation.Length + ":" + shown[^1].Roman.Length)}|{JoinGloss(shown)}";
         if (signature == _signature && arrived == 0) return;
         _signature = signature;
 
@@ -606,6 +610,7 @@ internal sealed class ChatPanel
     {
         var cacheKey = key + "|" + (int)width + "|" + size;
         if (_heights.TryGetValue(cacheKey, out var known)) return known;
+        if (GameSprites.Asset != null && _probe.spriteAsset != GameSprites.Asset) _probe.spriteAsset = GameSprites.Asset;
         _probe.fontSize = size;
         var height = Math.Max(size * 1.3, _probe.GetPreferredValues(text, (float)width, 0f).y + 2); // +2: rounding room
         if (_heights.Count > 4000) _heights.Clear();
@@ -633,6 +638,16 @@ internal sealed class ChatPanel
         var index = TMP_TextUtilities.FindIntersectingLink(bubble.Body, new Vector3(screenPoint.x, screenPoint.y, 0f), camera);
         if (index < 0 || index >= bubble.Links.Count) return;
         var link = bubble.Links[index];
+        if (link.Position)
+        {
+            // a shared position: the game's own map opens at it, as when its chat link is clicked (the game keeps the message in its chat data)
+            var ordinal = 0;
+            for (var i = 0; i < index; i++)
+                if (bubble.Links[i].Position) ordinal++;
+            if (bubble.Source != null) ItemLink.OpenPosition(bubble.Source.Channel, bubble.Source.MsgId, ordinal);
+            return;
+        }
+
         // best: the game's own data of this message (kept in its chat data whatever channel its windows show), opened the way its chat link does
         if (bubble.Source != null && ItemLink.Open(bubble.Source.Channel, bubble.Source.MsgId, link.ItemId))
         {
@@ -695,6 +710,14 @@ internal sealed class ChatPanel
         }
 
         DevTools.Tick();
+        if (_root.activeInHierarchy) GameBlockList.Tick(); // read only while our chat is drawn (not while it is folded or hidden)
+        if (_blockSeen != GameBlockList.Version)
+        {
+            _blockSeen = GameBlockList.Version; // someone was blocked or unblocked in the game: their lines go or come back
+            _signature = "";
+            Redraw();
+        }
+
         ShowSendResult();
         if (_pickerOpen && (_pickerSeen != RecentStickers.Version || _stickerVersionSeen != StickerCache.Version || Time.realtimeSinceStartup >= _pickerNext))
         {
@@ -751,6 +774,7 @@ internal sealed class ChatPanel
         UiKit.Place(bubble.CopyBox, 6 + width - 8 - 22, top + Pad - 1, 22, 22); // right of the original text
         bubble.Body.fontSize = _size;
         bubble.Body.color = ink ?? color;
+        if (GameSprites.Asset != null && bubble.Body.spriteAsset != GameSprites.Asset) bubble.Body.spriteAsset = GameSprites.Asset;
         UiKit.SetText(bubble.Body, body);
         UiKit.Place(bubble.Body.gameObject, 6 + 8, top + Pad + nameHeight, width - 16, bodyHeight);
         bubble.Sticker.gameObject.SetActive(stickerTexture != null);
@@ -838,7 +862,9 @@ internal sealed class ChatPanel
         }
     }
 
-    static string Escape(string text) => text.Replace("<", "<​");
+    /// <summary>The text with its "&lt;" made harmless for the rich text; the sprite tags of the game's emoji ("&lt;sprite=2&gt;") are kept while their asset is known, so that they are drawn as pictures.</summary>
+    static string Escape(string text) =>
+        GameSprites.Ready ? System.Text.RegularExpressions.Regex.Replace(text, @"<(?!sprite=\d+>)", "<​") : text.Replace("<", "<​");
 
     static Color Rgb(int r, int g, int b) => new(r / 255f, g / 255f, b / 255f, 1f);
 

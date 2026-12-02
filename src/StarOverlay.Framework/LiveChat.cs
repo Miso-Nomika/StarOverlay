@@ -1,8 +1,8 @@
 namespace StarOverlay.Framework;
 
 /// <summary>One chat line. <paramref name="World"/> is the world chat channel number a "월드" line belongs to (0 = not a world line or not known).</summary>
-/// <summary>An item linked in a chat message.</summary>
-public sealed record ChatLink(int ItemId, long Count);
+/// <summary>An item linked in a chat message, or a shared position (<paramref name="Place"/> is its text, "몽테놀 계곡 60 채널 (375, 326, 123)"; ItemId is 0 then).</summary>
+public sealed record ChatLink(int ItemId, long Count, string Place = "");
 
 public sealed record ChatLineView(DateTime At, string Channel, string Name, string Text, int World = 0, IReadOnlyList<ChatLink>? Links = null, bool Self = false, long CharId = 0, long MsgId = 0);
 

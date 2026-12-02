@@ -167,7 +167,7 @@
               <StackPanel Spacing="10">
                 <StackPanel Spacing="4">
                   <TextBlock Text="플러그인" Classes="title"/>
-                  <TextBlock Text="켜고 끌 수 있고, 직접 만든 플러그인(.dll)을 보관함에 추가할 수도 있습니다." Classes="hint"/>
+                  <TextBlock Text="활성화한 플러그인은 게임의 시스템 창에 나타나 켜고 끌 수 있습니다. 비활성화하면 목록에서도 빠지고 메모리도 쓰지 않습니다. 직접 만든 플러그인(.dll)을 보관함에 추가할 수도 있습니다." Classes="hint"/>
                 </StackPanel>
                 <TextBlock Text="보관된 플러그인이 없습니다." IsVisible="{Binding ShowEmptyLibrary}" Classes="body" Opacity="0.6"/>
                 <ItemsControl ItemsSource="{Binding Library}" IsVisible="{Binding HasLibrary}">

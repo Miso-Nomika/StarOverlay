@@ -67,6 +67,9 @@ internal static class Program
                 var folder = GameFolder(pid);
                 if (folder == null) continue;
                 var pipe = CapturePipe.Name(baseName, folder);
+                // only a game whose service listens on this helper's own pipe name is served: the helper of the work folder and the one of the installed release
+                // never touch each other's games, and a game without an overlay is left alone
+                if (!PipeExists(pipe)) continue;
                 workers[pid] = Task.Factory.StartNew(() => Work(pipe, pid, waitSeconds), TaskCreationOptions.LongRunning);
             }
 
@@ -77,6 +80,21 @@ internal static class Program
                 return lastSeen == DateTime.MinValue ? ExitNoGame : ExitOk;
             Thread.Sleep(1000);
         }
+    }
+
+    static bool PipeExists(string name)
+    {
+        try
+        {
+            var suffix = "\\" + name;
+            foreach (var path in Directory.EnumerateFiles(@"\\.\pipe\"))
+                if (path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        catch (IOException)
+        {
+        }
+
+        return false;
     }
 
     static int Work(string pipe, int pid, int waitSeconds)

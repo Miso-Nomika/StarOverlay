@@ -4,7 +4,7 @@
 #   ingame\   BepInEx loader + our in-game agent + font + icons + Unity libraries
 #   plugins\  the standard plugins (dps.meter, chat, party.join, buff.tracker)
 # Needs: the game's interop assemblies in artifacts\ingame-refs (build\collect-interop.ps1 on a PC with the game, once).
-param([string]$Version = '0.4.11', [switch]$Dev)
+param([string]$Version = '0.4.12', [switch]$Dev)
 $ErrorActionPreference = 'Stop'
 $userDotnet = Join-Path $env:USERPROFILE '.dotnet'
 if (Test-Path (Join-Path $userDotnet 'dotnet.exe')) { $env:PATH = "$userDotnet;$env:PATH"; $env:DOTNET_ROOT = $userDotnet } # a per-user SDK wins over a runtime-only install
@@ -27,7 +27,7 @@ New-Item -ItemType Directory -Force (Join-Path $payload 'capture') | Out-Null
 Copy-Item (Join-Path $art 'capture\StarOverlay.Capture.exe') (Join-Path $payload 'capture')
 
 Write-Host '== background service'
-Run { dotnet publish (Join-Path $root 'src\StarOverlay.Host\StarOverlay.Host.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=none -p:Version=$Version -o (Join-Path $payload 'host') }
+Run { dotnet publish (Join-Path $root 'src\StarOverlay.Host\StarOverlay.Host.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=none -p:Version=$Version -p:DevTools=$($Dev.IsPresent.ToString().ToLower()) -o (Join-Path $payload 'host') }
 
 # what the service never loads: the runtime's debugger and dump tools (mscordbi, mscordaccore: for analysing a crashed process), the pdb reader (the build has no pdb),
 # the WinForms form designer, QUIC (msquic: HTTP/3) and the two GC variants that are only used when asked for (clrgc, clrgcexp)
@@ -42,11 +42,19 @@ $plugins = @(
     @{ Id = 'party.join'; Project = 'StarOverlay.PartyJoin'; Assets = $null },
     @{ Id = 'buff.tracker'; Project = 'StarOverlay.BuffTracker'; Assets = $null },
     @{ Id = 'skill.repeat'; Project = 'StarOverlay.SkillRepeat'; Assets = $null },
-    @{ Id = 'quick.preset'; Project = 'StarOverlay.QuickPreset'; Assets = $null }
+    @{ Id = 'quick.preset'; Project = 'StarOverlay.QuickPreset'; Assets = $null },
+    @{ Id = 'target.assist'; Project = 'StarOverlay.TargetAssist'; Assets = $null },
+    @{ Id = 'packet.debug'; Project = 'StarOverlay.PacketDebug'; Assets = $null }
 )
+# a plugin whose name carries "<dev>" (new("id", "name <dev>", ...) in its plugin class) is still in development or for developers: only the development build (-Dev) has it
+function Test-DevPlugin($project) {
+    $found = Get-ChildItem (Join-Path $root "plugins\$project") -Filter '*Plugin.cs' | Select-String -Pattern 'new\("[^"]+",\s*"[^"]*<dev>' -Quiet
+    return [bool]$found
+}
 foreach ($plugin in $plugins) {
+    if (-not $Dev -and (Test-DevPlugin $plugin.Project)) { Write-Host ("   skipped (<dev>): " + $plugin.Id); continue }
     $out = Join-Path $art ('plugin-build\' + $plugin.Project)
-    Run { dotnet build (Join-Path $root "samples\$($plugin.Project)\$($plugin.Project).csproj") -c Release -p:DebugType=none -p:Version=$Version -o $out }
+    Run { dotnet build (Join-Path $root "plugins\$($plugin.Project)\$($plugin.Project).csproj") -c Release -p:DebugType=none -p:Version=$Version -p:DevTools=$($Dev.IsPresent.ToString().ToLower()) -o $out }
     $target = Join-Path $payload ('plugins\' + $plugin.Id)
     New-Item -ItemType Directory -Force $target | Out-Null
     Copy-Item (Join-Path $out ($plugin.Project + '.dll')) $target
@@ -62,8 +70,8 @@ Run { dotnet run --project (Join-Path $PSScriptRoot 'tools\PruneHost\PruneHost.c
 # Pictures several plugins use are packed once under shared\<name> and put into each plugin's folder by the installer (SharedAssets), not once per plugin:
 # the plugin folders of the payload lose their copies, shared\shared.json says where every shared folder goes.
 $sharedSets = @(
-    @{ Name = 'Skills'; Source = 'samples\StarOverlay.BuffTracker\assets\library\Skills'; Targets = @('buff.tracker/assets/library/Skills', 'skill.repeat/assets/library/Skills') },
-    @{ Name = 'Imagines'; Source = 'samples\StarOverlay.BuffTracker\assets\library\Imagines'; Targets = @('buff.tracker/assets/library/Imagines', 'skill.repeat/assets/library/Imagines') }
+    @{ Name = 'Skills'; Source = 'plugins\StarOverlay.BuffTracker\assets\library\Skills'; Targets = @('buff.tracker/assets/library/Skills', 'skill.repeat/assets/library/Skills') },
+    @{ Name = 'Imagines'; Source = 'plugins\StarOverlay.BuffTracker\assets\library\Imagines'; Targets = @('buff.tracker/assets/library/Imagines', 'skill.repeat/assets/library/Imagines') }
 )
 $sharedRoot = Join-Path $payload 'shared'
 New-Item -ItemType Directory -Force $sharedRoot | Out-Null

@@ -20,6 +20,9 @@ public interface IIngameHooks
 
     void OpenPrompt();
 
+    /// <summary>Opens the small window a secret setting (an API key) is typed in; the game never sees it.</summary>
+    void OpenSecret(PluginSetting setting);
+
     /// <summary>Puts text on the Windows clipboard (a chat message the user chose to copy).</summary>
     void CopyText(string text);
 
@@ -148,26 +151,39 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
 
             foreach (var editor in host.Editors.Where(e => e.PluginId == id))
             {
-                var widget = new WidgetDto { Kind = WidgetKind.Editor, Id = editor.Id, Title = editor.Title };
+                var widget = new WidgetDto { Kind = WidgetKind.Editor, Id = editor.Id, Title = editor.Title, CandidatesTitle = editor.CandidatesTitle, CandidatesEmpty = editor.CandidatesEmpty, KeypadTitle = editor.KeypadTitle };
                 foreach (var row in Safe(editor.Rows))
                     widget.EditRows.Add(new EditRowDto
                     {
                         Key = row.Key,
                         Name = row.Name,
                         Image = row.Image,
-                        Fields = row.Fields.Select(f => new EditFieldDto { Name = f.Name, Label = f.Label, Value = f.Value, Toggle = f.Toggle }).ToList(),
+                        Fields = row.Fields.Select(f => new EditFieldDto { Name = f.Name, Label = f.Label, Value = f.Value, Toggle = f.Toggle, Stepper = f.Stepper }).ToList(),
+                        Choices = (row.Choices ?? []).Select(c => new EditChoiceDto { Key = c.Key, Name = c.Name, Image = c.Image, On = c.On, Group = c.Group, Order = c.Order }).ToList(),
                     });
                 foreach (var candidate in Safe(editor.Candidates))
                     widget.Candidates.Add(new CandidateDto { Key = candidate.Key, Name = candidate.Name, Image = candidate.Image, Detail = candidate.Detail });
                 window.Widgets.Add(widget);
             }
 
+            // a window with a list of enemies or applicants and a list of icons shows the icons above (they are the window's header; no other plugin has both)
+            var iconWidgets = window.Widgets.Where(w => w.Kind == WidgetKind.Icons).ToList();
+            if (iconWidgets.Count > 0 && window.Widgets.Any(w => w.Kind is WidgetKind.Meter or WidgetKind.List))
+            {
+                window.Widgets.RemoveAll(iconWidgets.Contains);
+                window.Widgets.InsertRange(window.Widgets.FindIndex(w => w.Kind is WidgetKind.Meter or WidgetKind.List), iconWidgets);
+            }
+
             foreach (var button in host.FrameButtons.Where(b => b.PluginId == id).OrderBy(b => b.Slot))
                 window.FrameButtons.Add(new FrameButtonDto { Slot = button.Slot, Glyph = button.Glyph, OpensSettings = button.OpensSettings, OpensPrompt = button.OpensPrompt });
 
             // the translation tool is one row: its status, the download button and the delete button belong together
-            foreach (var setting in host.Settings.Where(s => s.PluginId == id && s.Key != ToolDeleteKey))
-                window.Settings.Add(ToSetting(setting));
+            foreach (var setting in host.Settings.Where(s => s.PluginId == id && s.Key != ToolDeleteKey && Shown(host, s)))
+            {
+                var row = ToSetting(setting);
+                row.Level = LevelOf(host, setting);
+                window.Settings.Add(row);
+            }
 
             window.HasRecords = host.EncounterLogs.Any(log => log.PluginId == id);
             window.SettingsLayout = layouts.Get(id + SettingsSuffix, window.HasRecords
@@ -193,17 +209,15 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
             : $"{(int)span.TotalMinutes}:{span.Seconds:00}";
     }
 
-    /// <summary>Korean names of the built-in plugins for window titles; other plugins show their id.</summary>
-    public static string DisplayName(string pluginId) => pluginId switch
-    {
-        "party.join" => "파티가입",
-        "dps.meter" => "미터기",
-        "chat" => "채팅",
-        "buff.tracker" => "버프 트래커",
-        "skill.repeat" => "연속 입력",
-        "quick.preset" => "빠른 프리셋",
-        _ => pluginId,
-    };
+    /// <summary>The window title of a plugin: its name (<see cref="PluginInfo.Name"/>) when the host knows it, else its id.</summary>
+    string DisplayName(string pluginId) => DisplayName(pluginId, hooks.Host.NameOf(pluginId));
+
+    /// <summary>
+    /// The title for a plugin name: a zero-width space after every "&lt;" keeps the rich text of the window from taking a "&lt;dev&gt;" of a plugin under development
+    /// for a tag. Without a name the id is shown.
+    /// </summary>
+    public static string DisplayName(string pluginId, string? name) =>
+        string.IsNullOrWhiteSpace(name) ? pluginId : name.Replace("<", "<​", StringComparison.Ordinal);
 
     const double RootDefaultWidth = 0.1801042, RootDefaultHeight = 0.1304444;
 
@@ -232,14 +246,13 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         }
     }
 
-    static double DefaultWidth(WindowDto window) =>
-        window.Id == "quick.preset" ? 0.1643750 :
-        window.Id == "party.join" ? 0.2189583 :
+    // the size the plugin gave (IUiRegistry.SetDefaultSize), else the common size of the kind of window
+    double DefaultWidth(WindowDto window) =>
+        hooks.Host.DefaultSizeOf(window.Id) is { } size ? size.Width :
         window.Widgets.Any(w => w.Kind == WidgetKind.Chat) ? 0.26 : window.Widgets.Any(w => w.Kind is WidgetKind.Meter or WidgetKind.List) ? 0.22 : 0.18;
 
-    static double DefaultHeight(WindowDto window) =>
-        window.Id == "quick.preset" ? 0.1631481 : // two columns of up to eight rows
-        window.Id == "party.join" ? 0.1287037 :
+    double DefaultHeight(WindowDto window) =>
+        hooks.Host.DefaultSizeOf(window.Id) is { } size ? size.Height :
         window.Widgets.Any(w => w.Kind == WidgetKind.Chat) ? 0.34 : window.Widgets.Any(w => w.Kind is WidgetKind.Meter or WidgetKind.List) ? 0.3 : 0.12;
 
     static RowDto ToRow(MeterRowView row) => new()
@@ -253,6 +266,13 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         TextColor = row.TextColor,
         IconColor = row.IconColor,
         ProfessionId = row.ProfessionId,
+        Height = Math.Clamp(row.Height, 0, 200),
+        BackColor = row.BackColor,
+        BackOpacity = Math.Clamp(row.BackOpacity, 0, 100),
+        FillOpacity = Math.Clamp(row.FillOpacity, 0, 100),
+        StripeColor = row.StripeColor,
+        Gap = Math.Clamp(row.Gap, -1, 8),
+        RichName = row.RichName,
         Cuisine = row.Cuisine,
         Syrup = row.Syrup,
         CuisineEffect = row.CuisineEffect ?? "",
@@ -264,6 +284,20 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
     static SettingDto ToSetting(PluginSetting setting)
     {
         var dto = new SettingDto { Key = setting.Key, Label = setting.Label, Kind = setting.Kind, Value = SettingValue(setting), Default = setting.DefaultValue };
+        if (!string.IsNullOrEmpty(setting.Hint)) dto.Hint = setting.Hint;
+        if (setting.Status is not null && SafeStatus(setting.Status) is { Text.Length: > 0 } status)
+        {
+            dto.Hint = status.Text;
+            dto.HintColor = status.Color;
+        }
+
+        if (setting.ButtonLabel is not null) dto.ButtonText = Safe(setting.ButtonLabel);
+        if (setting.Kind == "secret")
+        {
+            dto.CanRegister = setting.Press is not null;
+            return dto;
+        }
+
         if (setting.Key == ToolDownloadKey)
         {
             dto.Kind = "tool";
@@ -290,7 +324,8 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
             // the model files found on this PC and the models that can be downloaded; the picked one is shown (the default one while nothing is picked or here)
             dto.Choices = TranslationModel.ModelChoices().ToList();
             dto.Value = TranslationModel.ChosenModel();
-            dto.Hint = TranslationModel.GpuHintForModel();
+            var gpu = TranslationModel.GpuHintForModel();
+            dto.Hint = dto.Hint.Length == 0 ? gpu : gpu.Length == 0 ? dto.Hint : dto.Hint + "\n" + gpu; // the plugin's line for the picked one, then the graphics memory it wants
         }
         else if (setting.Maximum > setting.Minimum)
         {
@@ -304,7 +339,61 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
             if (dto.Value.Length > 4000) dto.Value = dto.Value[..4000] + "…";
         }
 
+        if (setting.ChoiceLabel is not null && dto.Choices.Count > 0)
+        {
+            var label = setting.ChoiceLabel;
+            dto.ChoiceLabels = dto.Choices.Select(choice =>
+            {
+                try
+                {
+                    var text = label(choice);
+                    return string.IsNullOrEmpty(text) ? choice : text;
+                }
+                catch (Exception)
+                {
+                    return choice;
+                }
+            }).ToList();
+        }
+
         return dto;
+    }
+
+    /// <summary>How many toggles the setting hangs under (the length of its ShowWhen chain, at most 6); a setting shown for a value of another sits at the level of that one.</summary>
+    static int LevelOf(PluginHost host, PluginSetting setting)
+    {
+        var level = 0;
+        var at = setting;
+        for (var depth = 0; at.ShowWhen is not null && depth < 8; depth++)
+        {
+            var parent = host.Settings.FirstOrDefault(s => s.PluginId == at.PluginId && s.Key == at.ShowWhen);
+            if (parent is null) break;
+            if (at.ShowValues is null) level++; // under a toggle: one step in; for a value: the same level as the setting it follows
+            at = parent;
+        }
+
+        return Math.Min(level, 6);
+    }
+
+    /// <summary>A setting that depends on a toggle is listed only while that toggle is on and is itself listed (a setting of a setting: every toggle up the chain must be on).</summary>
+    static bool Shown(PluginHost host, PluginSetting setting, int depth = 0)
+    {
+        if (setting.ShowWhen is null) return true;
+        if (depth > 6) return false; // a chain that loops is not shown
+        var parent = host.Settings.FirstOrDefault(s => s.PluginId == setting.PluginId && s.Key == setting.ShowWhen);
+        return parent is null || (setting.ShownFor(SettingValue(parent)) && Shown(host, parent, depth + 1));
+    }
+
+    static SettingStatus? SafeStatus(Func<SettingStatus?> status)
+    {
+        try
+        {
+            return status();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     static string SettingValue(PluginSetting setting)
@@ -340,6 +429,7 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         MsgId = line.MsgId,
         Links = (line.Links ?? []).Select(link =>
         {
+            if (link.Place.Length > 0) return new ChatLinkDto { Name = link.Place, Token = ChatItems.Token(link), Position = true };
             var item = ItemBook.Find(link.ItemId);
             return new ChatLinkDto
             {

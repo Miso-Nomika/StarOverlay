@@ -25,9 +25,28 @@ public sealed record CaptureSetupResult(bool Success, int ExitCode, string Messa
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 public static class CaptureSetup
 {
-    public const string TaskName = "StarOverlay.Capture";
-    public const string FirewallRuleName = "StarOverlay Capture";
-    public const string ExeName = "StarOverlay.Capture.exe";
+    /// <summary>
+    /// Whether this is the work folder's build (the exe runs inside the project folder) and not an installed release. The two never share the helper: each has its own
+    /// exe name (so its own process), install folder, scheduled task, firewall rule and pipe name, so installing or removing one never touches the other.
+    /// </summary>
+    public static bool Workspace
+    {
+        get => _workspace ??= AppStorage.ProjectRoot() is not null;
+        set => _workspace = value;
+    }
+
+    static bool? _workspace;
+
+    public static string TaskName => Workspace ? "StarOverlay.Capture.Dev" : "StarOverlay.Capture";
+    public static string FirewallRuleName => Workspace ? "StarOverlay Capture Dev" : "StarOverlay Capture";
+
+    /// <summary>The file name of the helper as it is built and packaged (the same in both).</summary>
+    public const string PackageExeName = "StarOverlay.Capture.exe";
+
+    /// <summary>The file name of the installed helper; its name without ".exe" is the process name.</summary>
+    public static string ExeName => Workspace ? "StarOverlay.Capture.Dev.exe" : PackageExeName;
+
+    public static string HelperProcessName => Path.GetFileNameWithoutExtension(ExeName);
 
     // exit codes of the elevated script
     public const int ExitHashMismatch = 10;
@@ -35,16 +54,16 @@ public static class CaptureSetup
     public const int ExitTaskFailed = 12;
     public const int ExitFirewallFailed = 13;
 
-    public static string InstallDirectory { get; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "StarOverlay", "Capture");
+    public static string InstallDirectory =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Workspace ? "StarOverlay Dev" : "StarOverlay", "Capture");
 
     public static string InstalledExe => Path.Combine(InstallDirectory, ExeName);
 
     /// <summary>Where the packaged helper is: next to the app (capture\), or the build output of this checkout.</summary>
     public static string? FindPackageExe(string appBase, string? projectRoot)
     {
-        var candidates = new List<string> { Path.Combine(appBase, "capture", ExeName) };
-        if (projectRoot is not null) candidates.Add(Path.Combine(projectRoot, "artifacts", "capture", ExeName));
+        var candidates = new List<string> { Path.Combine(appBase, "capture", PackageExeName) };
+        if (projectRoot is not null) candidates.Add(Path.Combine(projectRoot, "artifacts", "capture", PackageExeName));
         return candidates.FirstOrDefault(File.Exists);
     }
 
@@ -54,7 +73,7 @@ public static class CaptureSetup
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
-    public static string PipeName(string userSid) => "StarOverlay.Capture." + userSid;
+    public static string PipeName(string userSid) => "StarOverlay.Capture." + (Workspace ? "Dev." : "") + userSid;
 
     /// <summary>The state of the installed helper compared with the packaged one (the exe is the same build when the hashes match).</summary>
     public static CaptureState Check(string? packageExe)
@@ -111,7 +130,7 @@ public static class CaptureSetup
         sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
         sb.AppendLine($"Unregister-ScheduledTask -TaskName {Quote(TaskName)} -Confirm:$false");
         sb.AppendLine($"Get-NetFirewallRule -DisplayName {Quote(FirewallRuleName)} | Remove-NetFirewallRule");
-        sb.AppendLine($"Stop-Process -Name 'StarOverlay.Capture' -Force");
+        sb.AppendLine($"Stop-Process -Name {Quote(HelperProcessName)} -Force");
         sb.AppendLine($"Remove-Item -LiteralPath {Quote(InstallDirectory)} -Recurse -Force");
         // the "StarOverlay" folder above it goes too when nothing else is in it
         sb.AppendLine($"$parent = {Quote(Path.GetDirectoryName(InstallDirectory)!)}");
@@ -171,7 +190,7 @@ public static class CaptureSetup
         _ => "수신 설정에 실패했습니다(코드 " + exitCode + ").",
     };
 
-    public static bool IsHelperRunning() => Process.GetProcessesByName("StarOverlay.Capture").Length > 0;
+    public static bool IsHelperRunning() => Process.GetProcessesByName(HelperProcessName).Length > 0;
 
     /// <summary>Starts the installed helper through its scheduled task (no UAC). True when it is running afterwards.</summary>
     public static bool StartHelper(int waitMilliseconds = 4000)

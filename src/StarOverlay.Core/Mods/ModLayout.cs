@@ -14,7 +14,11 @@ public static class ModLayout
 
     public static string PluginsDirectory(string gameDirectory) => Path.Combine(Root(gameDirectory), "plugins");
 
+    /// <summary>Activated plugins that are switched off in the game (still listed in the system window).</summary>
     public static string DisabledDirectory(string gameDirectory) => Path.Combine(Root(gameDirectory), "plugins-disabled");
+
+    /// <summary>Deactivated plugins ("비활성화"): not loaded and not listed anywhere in the game, so they cost no memory.</summary>
+    public static string InactiveDirectory(string gameDirectory) => Path.Combine(Root(gameDirectory), "plugins-inactive");
 
     public static bool IsInsideRoot(string gameDirectory, string candidate)
     {

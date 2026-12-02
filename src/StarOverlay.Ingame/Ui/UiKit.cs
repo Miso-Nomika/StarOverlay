@@ -472,6 +472,58 @@ internal static class UiKit
         }));
         trigger.triggers.Add(drag);
     }
+    /// <summary>A box that clips what is drawn in it to its own rectangle (a list scrolled by pixels draws its rows in one: the row at the edge is cut instead of left out).</summary>
+    public static GameObject Viewport(string name, Transform parent)
+    {
+        var node = Node(name, parent);
+        node.AddComponent<RectMask2D>();
+        return node;
+    }
+
+    /// <summary>
+    /// As <see cref="Scroller(GameObject, Func{double}, Action{int})"/> but smooth: <paramref name="pixels"/> gets the change in pixels (positive = further down the list).
+    /// The wheel moves three rows of <paramref name="rowHeight"/> per turn; a drag moves the list with the pointer (a quick flick travels further).
+    /// </summary>
+    public static void ScrollerPixels(GameObject go, Func<double> rowHeight, Action<double> pixels)
+    {
+        var trigger = go.GetComponent<EventTrigger>() ?? go.AddComponent<EventTrigger>();
+
+        var wheel = new EventTrigger.Entry { eventID = EventTriggerType.Scroll };
+        wheel.callback.AddListener((UnityAction<BaseEventData>)(data =>
+        {
+            try
+            {
+                var pointer = data.TryCast<PointerEventData>();
+                if (pointer == null || pointer.scrollDelta.y == 0) return;
+                pixels((pointer.scrollDelta.y > 0 ? -WheelRows : WheelRows) * Math.Max(8, rowHeight()));
+            }
+            catch (Exception e)
+            {
+                Plugin.L.LogWarning("wheel: " + e.Message);
+            }
+        }));
+        trigger.triggers.Add(wheel);
+
+        var drag = new EventTrigger.Entry { eventID = EventTriggerType.Drag };
+        drag.callback.AddListener((UnityAction<BaseEventData>)(data =>
+        {
+            try
+            {
+                var pointer = data.TryCast<PointerEventData>();
+                if (pointer == null) return;
+                var (_, dy) = StarOverlay.Ingame.Protocol.LayoutMath.FromPointerDelta(pointer.delta.x, pointer.delta.y, UiRoot.Scale);
+                var height = Math.Max(8, rowHeight());
+                var boost = Math.Clamp(1 + Math.Abs(dy) / (height * 2), 1, 6);
+                if (dy != 0) pixels(-dy * boost);
+            }
+            catch (Exception e)
+            {
+                Plugin.L.LogWarning("list drag: " + e.Message);
+            }
+        }));
+        trigger.triggers.Add(drag);
+    }
+
     public static Color Rgb(int value, float alpha = 1f) =>
         new(((value >> 16) & 0xFF) / 255f, ((value >> 8) & 0xFF) / 255f, (value & 0xFF) / 255f, alpha);
 

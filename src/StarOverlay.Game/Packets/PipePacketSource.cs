@@ -34,7 +34,7 @@ public sealed class PipePacketSource : ExternalPacketSource
     public static string DefaultPipeName(string gameFolder)
     {
         var sid = WindowsIdentity.GetCurrent().User?.Value ?? "unknown";
-        return CapturePipe.Name("StarOverlay.Capture." + sid, gameFolder);
+        return CapturePipe.Name(StarOverlay.Core.Capture.CaptureSetup.PipeName(sid), gameFolder);
     }
 
     NamedPipeServerStream CreateServer()
@@ -48,7 +48,7 @@ public sealed class PipePacketSource : ExternalPacketSource
     protected override void Open()
     {
         // No helper process, no point waiting: fall through to the next source right away.
-        if (_requireHelperProcess && System.Diagnostics.Process.GetProcessesByName("StarOverlay.Capture").Length == 0)
+        if (_requireHelperProcess && System.Diagnostics.Process.GetProcessesByName(StarOverlay.Core.Capture.CaptureSetup.HelperProcessName).Length == 0)
             throw new InvalidOperationException("수신 도우미(StarOverlay.Capture)가 실행 중이 아닙니다.");
 
         _server = CreateServer();

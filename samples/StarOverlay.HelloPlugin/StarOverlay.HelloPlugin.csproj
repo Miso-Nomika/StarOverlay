@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>StarOverlay.HelloPlugin</RootNamespace>
+  </PropertyGroup>
+
+  <!-- 저장소 안에서는 프로젝트 참조. 저장소 밖에서 만들 때는 samples/README.md의 DLL 참조 방법을 따릅니다. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\StarOverlay.Framework\StarOverlay.Framework.csproj" Private="false" />
+  </ItemGroup>
+
+</Project>

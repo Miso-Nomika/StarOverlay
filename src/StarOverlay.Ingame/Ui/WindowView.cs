@@ -42,13 +42,14 @@ internal sealed class WindowView
     WindowDto _dto;
     LayoutDto _live; // the layout while the user drags (not yet confirmed by the service)
     string _buttonSignature = "";
-    int _scroll;
-    int _maxScroll;
+    double _scroll; // the list is scrolled by pixels; the rows are drawn in a clipped viewport, so the one at the edge is cut instead of left out
+    double _maxScroll;
+    GameObject _viewport;
     double _rowStep = 24; // the height of one meter row (the drag distance that counts as one row)
 
     // the thin scroll bar at the right of a list that does not fit: where the list is, how many rows show of how many
     double _barTop, _barHeight;
-    int _barVisible, _barTotal;
+    double _barVisible, _barTotal; // the height that shows and the height of the whole list
     Image _barTrack, _barThumb;
 
     const double BarWidth = 3;     // the bar is this wide (as thin as the chat window's), at the right edge of the body
@@ -69,7 +70,7 @@ internal sealed class WindowView
         UiKit.Stretch(_panel);
         UiKit.Box("Background", _panel.transform, Panel, raycast: true); // catches the mouse wheel over empty areas
         UiKit.Stretch(_panel.transform.Find("Background").gameObject);
-        UiKit.Scroller(_panel, () => _rowStep, Scrolled); // wheel and drag scroll the meter rows
+        UiKit.ScrollerPixels(_panel, () => _rowStep, Scrolled); // wheel and drag scroll the meter rows
         _panelGroup = _panel.AddComponent<CanvasGroup>();
         _body = UiKit.Node("Body", _panel.transform);
         _body.AddComponent<RectMask2D>();
@@ -128,11 +129,11 @@ internal sealed class WindowView
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool AllowSetForegroundWindow(int processId);
 
-    void Scrolled(int steps)
+    void Scrolled(double pixels)
     {
         if (_dto == null || _dto.Layout.Collapsed) return;
-        var next = Math.Clamp(_scroll + steps, 0, _maxScroll);
-        if (next == _scroll) return;
+        var next = Math.Clamp(_scroll + pixels, 0, _maxScroll);
+        if (Math.Abs(next - _scroll) < 0.5) return;
         _scroll = next;
         FillBody(_dto, _live ?? _dto.Layout);
     }
@@ -444,6 +445,7 @@ internal sealed class WindowView
         var bodyHeight = Math.Max(10, height - (layout.HeaderHidden && !layout.Collapsed ? 8 : Header + 6));
         double y = 0;
         _barTotal = _barVisible = 0;
+        if (_viewport != null) _viewport.SetActive(false); // switched on again by the list that uses it
         var rowIndex = 0;
         var labelIndex = 0;
         var chatShown = false;
@@ -459,26 +461,28 @@ internal sealed class WindowView
             var notice = dto.Settings.Find(item => item.Kind == "notice");
             _rowStep = step;
             var listHeight = bodyHeight - (notice != null ? noticeHeight : 0);
-            var visible = Math.Max(1, (int)Math.Floor((listHeight + 2) / step));
-            _maxScroll = Math.Max(0, plugins.Count - visible);
+            var content = Math.Max(0, plugins.Count * step - 2);
+            _maxScroll = Math.Max(0, content - listHeight);
             _scroll = Math.Clamp(_scroll, 0, _maxScroll);
             var rowWidth = bodyWidth;
-            if (plugins.Count > visible)
+            if (_maxScroll > 0)
             {
                 rowWidth = bodyWidth - BarRoom;
-                (_barTop, _barHeight, _barVisible, _barTotal) = (0, listHeight, visible, plugins.Count);
+                (_barTop, _barHeight, _barVisible, _barTotal) = (0, listHeight, listHeight, content);
             }
 
-            for (var i = _scroll; i < plugins.Count; i++)
+            var view = ListViewport(0, bodyWidth, listHeight);
+            for (var i = Math.Max(0, (int)Math.Floor(_scroll / step)); i < plugins.Count; i++)
             {
                 var plugin = plugins[i];
-                if (y + 24 > listHeight + 2) break;
-                var row = Row(rowIndex++);
-                row.Place(0, y, rowWidth, 24);
+                var top = i * step - _scroll;
+                if (top >= listHeight) break;
+                var row = Row(rowIndex++, view);
+                row.Place(0, top, rowWidth, 24);
                 row.ShowChoice(plugin.Label, plugin.Value, state => _root.Send(new CommandDto { Window = UiRoot.RootId, Action = CommandAction.Plugin, Key = plugin.Key, Value = state }));
-                y += step;
             }
 
+            y = Math.Min(content, listHeight);
             if (notice != null)
             {
                 // pressing it opens the release page in the browser
@@ -533,25 +537,36 @@ internal sealed class WindowView
                     var footerHeight = widget.Place.Length > 0 ? 18 : 0; // place, channel, coordinates and the fight clock
                     var listHeight = bodyHeight - footerHeight;
                     var size = widget.TextSize > 0 ? widget.TextSize : 15;
-                    var visible = Math.Max(1, (int)((listHeight - y) / step));
-                    _maxScroll = Math.Max(0, widget.Rows.Count - visible);
+                    int StepOf(int index) => widget.Rows[index].Height > 0 ? widget.Rows[index].Height : step; // a row can be thinner than the rest
+                    var viewHeight = Math.Max(1, listHeight - y); // the list has its own clipped viewport that ends above the footer
+                    double content = 0;
+                    for (var i = 0; i < widget.Rows.Count; i++) content += StepOf(i);
+                    _maxScroll = Math.Max(0, content - viewHeight);
                     _scroll = Math.Clamp(_scroll, 0, _maxScroll);
                     var meterWidth = bodyWidth;
-                    if (widget.Rows.Count > visible)
+                    if (_maxScroll > 0)
                     {
                         meterWidth = bodyWidth - BarRoom;
-                        (_barTop, _barHeight, _barVisible, _barTotal) = (y, listHeight - y, visible, widget.Rows.Count);
+                        (_barTop, _barHeight, _barVisible, _barTotal) = (y, viewHeight, viewHeight, content);
                     }
 
-                    for (var i = _scroll; i < widget.Rows.Count; i++)
+                    var meterView = ListViewport(y, bodyWidth, viewHeight);
+                    double top = -_scroll;
+                    for (var i = 0; i < widget.Rows.Count; i++)
                     {
                         var data = widget.Rows[i];
-                        if (y + step > listHeight) break;
-                        var row = Row(rowIndex++);
-                        row.Place(0, y, meterWidth, step - 2);
-                        row.ShowMeter(data, size, System.IO.Path.Combine(_root.AssetsRoot, Id, "assets"), key => _root.Send(new CommandDto { Window = Id, Action = CommandAction.Press, Key = "row:" + key }));
-                        y += step;
+                        var rowStep = StepOf(i);
+                        var rowTop = top;
+                        top += rowStep;
+                        if (rowTop + rowStep <= 0) continue; // above the viewport
+                        if (rowTop >= viewHeight) break; // below it
+                        var row = Row(rowIndex++, meterView);
+                        row.Place(0, rowTop, meterWidth, rowStep - (data.Gap >= 0 ? data.Gap : 2));
+                        var rowSize = data.Height > 0 ? Math.Min(size, Math.Max(9, rowStep - 7)) : size; // a thinner row has smaller letters
+                        row.ShowMeter(data, rowSize, System.IO.Path.Combine(_root.AssetsRoot, Id, "assets"), key => _root.Send(new CommandDto { Window = Id, Action = CommandAction.Press, Key = "row:" + key }));
                     }
+
+                    y += Math.Min(content, viewHeight);
 
                     if (footerHeight > 0)
                     {
@@ -577,7 +592,12 @@ internal sealed class WindowView
                 {
                     iconsShown = true;
                     _strip ??= new IconStrip(_body.transform, key => _root.Send(new CommandDto { Window = Id, Action = CommandAction.Press, Key = "icon:" + key }), key => _root.Send(new CommandDto { Window = Id, Action = CommandAction.Press, Key = "icon-remove:" + key }), _root);
-                    if (widget.IconsClickable)
+                    if (widget.IconsClickable && dto.Widgets.Exists(w => w.Kind is WidgetKind.Meter or WidgetKind.List))
+                    {
+                        // icons above a list of rows (the targeting window): all of them are drawn, and the scrolling stays with the list of rows below
+                        y += _strip.Apply(widget, y, bodyWidth);
+                    }
+                    else if (widget.IconsClickable)
                     {
                         // a list of skills: the wheel and a drag move it by rows when more rows are there than fit
                         var (size, step) = IconStrip.ListMetrics(widget);
@@ -585,17 +605,18 @@ internal sealed class WindowView
                         var head = IconStrip.HeaderHeightOf(widget); // columns have their titles above the rows
                         var total = IconStrip.TotalRows(widget);
                         var room = Math.Max(step, bodyHeight - y - head);
-                        var visible = Math.Max(1, (int)Math.Floor((room + (step - size)) / step));
-                        _maxScroll = Math.Max(0, total - visible);
+                        var content = Math.Max(0, total * step - (step - size));
+                        _maxScroll = Math.Max(0, content - room);
                         _scroll = Math.Clamp(_scroll, 0, _maxScroll);
                         var listWidth = bodyWidth;
-                        if (total > visible)
+                        if (_maxScroll > 0)
                         {
                             listWidth = bodyWidth - BarRoom;
-                            (_barTop, _barHeight, _barVisible, _barTotal) = (y + head, room, visible, total);
+                            (_barTop, _barHeight, _barVisible, _barTotal) = (y + head, room, room, content);
                         }
 
-                        y += _strip.Apply(widget, y, listWidth, _scroll, visible);
+                        var stripView = ListViewport(y + head, bodyWidth, room);
+                        y += _strip.Apply(widget, y, listWidth, _scroll, room, stripView);
                     }
                     else
                     {
@@ -646,8 +667,8 @@ internal sealed class WindowView
 
         _barTrack ??= UiKit.Box("ScrollTrack", _body.transform, new Color(1f, 1f, 1f, 0.10f));
         _barThumb ??= UiKit.Box("ScrollThumb", _body.transform, new Color(1f, 1f, 1f, 0.5f));
-        var thumb = Math.Max(18, _barHeight * _barVisible / _barTotal);
-        var offset = _maxScroll > 0 ? (_barHeight - thumb) * _scroll / _maxScroll : 0;
+        var thumb = Math.Min(_barHeight, Math.Max(18, _barHeight * _barVisible / _barTotal));
+        var offset = _maxScroll > 0 ? (_barHeight - thumb) * Math.Clamp(_scroll / _maxScroll, 0, 1) : 0;
         UiKit.Place(_barTrack.gameObject, bodyWidth - BarWidth, _barTop, BarWidth, _barHeight);
         UiKit.Place(_barThumb.gameObject, bodyWidth - BarWidth, _barTop + offset, BarWidth, thumb);
         _barTrack.gameObject.SetActive(true);
@@ -656,10 +677,20 @@ internal sealed class WindowView
         _barThumb.transform.SetAsLastSibling();
     }
 
-    RowView Row(int index)
+    RowView Row(int index, Transform parent = null)
     {
         while (_rows.Count <= index) _rows.Add(new RowView(_root, _body.transform, Scrolled));
+        _rows[index].SetParent(parent ?? _body.transform);
         return _rows[index];
+    }
+
+    /// <summary>The clipped box a scrolling list is drawn in: from <paramref name="y"/> down for <paramref name="height"/> (what is under its edge is cut, never drawn over what lies beside it).</summary>
+    Transform ListViewport(double y, double width, double height)
+    {
+        _viewport ??= UiKit.Viewport("ListViewport", _body.transform);
+        UiKit.Place(_viewport, 0, y, width, Math.Max(1, height));
+        _viewport.SetActive(true);
+        return _viewport.transform;
     }
 
     TextMeshProUGUI Label(int index)
@@ -675,18 +706,35 @@ internal sealed class WindowView
     // user text must not open TMP tags
     static string Escape(string text) => text.Replace("<", "<​");
 
+    /// <summary>The number of letters of a text that are drawn: what stands between "&lt;" and "&gt;" is a tag.</summary>
+    static int VisibleLength(string text)
+    {
+        var count = 0;
+        var tag = false;
+        foreach (var letter in text)
+        {
+            if (letter == '<') tag = true;
+            else if (letter == '>' && tag) tag = false;
+            else if (!tag) count++;
+        }
+
+        return count;
+    }
+
     /// <summary>One reusable row: meter bar with rank, job icon, imagine icons, name and value (or a toggle line in the system window).</summary>
     sealed class RowView
     {
         readonly GameObject _root;
         readonly Image _fill;
+        readonly Image _back;
+        Image _stripe; // a thin colour stripe at the left edge, made when a row asks for it
         readonly TextMeshProUGUI _rank;
         readonly TextMeshProUGUI _left;
         readonly TextMeshProUGUI _right;
         readonly Image[] _icons = new Image[5]; // job, imagine 1, imagine 2, cuisine, syrup
         readonly string[] _tips = new string[5];
         readonly UiRoot _ui;
-        readonly Action<int> _scrolled;
+        readonly Action<double> _scrolled;
         readonly GameObject[] _actionButtons = new GameObject[2]; // the buttons at the right end of a row (accept, reject)
         readonly TextMeshProUGUI[] _actionLabels = new TextMeshProUGUI[2];
         readonly Image[] _actionBacks = new Image[2];
@@ -698,13 +746,13 @@ internal sealed class WindowView
         double _w;
         double _h;
 
-        public RowView(UiRoot ui, Transform parent, Action<int> scrolled)
+        public RowView(UiRoot ui, Transform parent, Action<double> scrolled)
         {
             _ui = ui;
             _scrolled = scrolled;
             _root = UiKit.Node("Row", parent);
-            UiKit.Box("Back", _root.transform, new Color(1f, 1f, 1f, 0.06f));
-            UiKit.Stretch(_root.transform.Find("Back").gameObject);
+            _back = UiKit.Box("Back", _root.transform, new Color(1f, 1f, 1f, 0.06f));
+            UiKit.Stretch(_back.gameObject);
             _fill = UiKit.Box("Fill", _root.transform, Color.gray);
             _rank = UiKit.Text("Rank", _root.transform, 15, Color.white, TextAlignmentOptions.MidlineLeft);
             for (var i = 0; i < _icons.Length; i++)
@@ -713,7 +761,7 @@ internal sealed class WindowView
                 var slot = i;
                 var target = image.gameObject;
                 UiKit.Hover(target, () => _ui.ShowTip(target, _tips[slot]), () => _ui.HideTip(target)); // the note appears while the cursor rests on the icon
-                UiKit.Scroller(target, 24, scrolled); // a hover handler on the icon would swallow the wheel and the drag, so pass them on
+                UiKit.ScrollerPixels(target, () => 24, scrolled); // a hover handler on the icon would swallow the wheel and the drag, so pass them on
             }
             _left = UiKit.Text("Left", _root.transform, 15, Color.white, TextAlignmentOptions.MidlineLeft);
             _right = UiKit.Text("Right", _root.transform, 14, Color.white, TextAlignmentOptions.MidlineRight);
@@ -722,12 +770,20 @@ internal sealed class WindowView
             _button.interactable = false;
         }
 
+        /// <summary>Moves the row under another parent (the clipped viewport of a scrolling list, or the body).</summary>
+        public void SetParent(Transform parent)
+        {
+            if (_root.transform.parent != parent) _root.transform.SetParent(parent, false);
+        }
+
         public void Place(double x, double y, double w, double h)
         {
             _w = w;
             _h = h;
             UiKit.Place(_root, x, y, w, h);
-            UiKit.Stretch(_root.transform.Find("Back").gameObject);
+            UiKit.Stretch(_back.gameObject);
+            _back.color = new Color(1f, 1f, 1f, 0.06f); // the usual look: a row may have asked for another one before
+            if (_stripe != null) _stripe.gameObject.SetActive(false);
             _root.SetActive(true);
         }
 
@@ -756,7 +812,7 @@ internal sealed class WindowView
                     mark.preserveAspect = true;
                     UiKit.Stretch(mark.gameObject, 4, 3, 4, 3);
                     _actionMarks[i] = mark;
-                    UiKit.Scroller(_actionButtons[i], 24, _scrolled); // the wheel and a drag over a button still move the list
+                    UiKit.ScrollerPixels(_actionButtons[i], () => 24, _scrolled); // the wheel and a drag over a button still move the list
                 }
 
                 _actionKeys[i] = actions[i].Key;
@@ -783,13 +839,26 @@ internal sealed class WindowView
             bar.anchorMax = new Vector2((float)Math.Clamp(row.Bar, 0, 1), 1f); // exactly the ratio: 0% damage is an empty bar
             bar.offsetMin = Vector2.zero;
             bar.offsetMax = Vector2.zero;
-            _fill.color = UiKit.Rgb(row.BarColor == 0 ? 0x4A90D9 : row.BarColor, row.Dead ? 0.25f : 0.55f);
+            _fill.color = UiKit.Rgb(row.BarColor == 0 ? 0x4A90D9 : row.BarColor, row.Dead ? 0.25f : row.FillOpacity > 0 ? row.FillOpacity / 100f : 0.55f);
+            if (row.BackOpacity > 0) _back.color = UiKit.Rgb(row.BackColor == 0 ? 0xFFFFFF : row.BackColor, row.BackOpacity / 100f);
+            if (row.StripeColor != 0)
+            {
+                if (_stripe == null)
+                {
+                    _stripe = UiKit.Box("Stripe", _root.transform, Color.white);
+                    _stripe.transform.SetSiblingIndex(_fill.transform.GetSiblingIndex() + 1); // above the bar, under the texts
+                }
+
+                UiKit.Place(_stripe.gameObject, 0, 0, 3, _h);
+                _stripe.color = UiKit.Rgb(row.StripeColor, 1f);
+                _stripe.gameObject.SetActive(true);
+            }
 
             _rank.gameObject.SetActive(true);
             _left.gameObject.SetActive(true);
             var ink = row.TextColor != 0 ? UiKit.Rgb(row.TextColor) : row.Dead ? new Color(1f, 0.6f, 0.6f, 1f) : Color.white;
             var icon = Math.Max(14, _h - 8);
-            var x = 4.0;
+            var x = row.StripeColor != 0 ? 8.0 : 4.0;
             _rank.fontSize = size;
             _rank.color = ink;
             UiKit.SetText(_rank, row.Rank);
@@ -828,7 +897,7 @@ internal sealed class WindowView
             _right.fontSize = Math.Max(8, size - 1);
             _right.color = ink;
             UiKit.SetText(_right, row.Value);
-            var valueWidth = Math.Min(_w * 0.62 - actionsWidth * 0.5, Math.Max(40, row.Value.Length * (size - 1) * 0.56 + 8));
+            var valueWidth = Math.Min(_w * 0.62 - actionsWidth * 0.5, Math.Max(40, VisibleLength(row.Value) * (size - 1) * 0.56 + 8)); // the tags are not drawn: only the letters count
             UiKit.Place(_right.gameObject, _w - actionsWidth - valueWidth - 6, 0, valueWidth, _h);
 
             // cuisine and syrup icons sit left of the value
@@ -859,7 +928,7 @@ internal sealed class WindowView
             }
             _left.fontSize = size;
             _left.color = ink;
-            UiKit.SetText(_left, Escape(row.Name));
+            UiKit.SetText(_left, row.RichName ? row.Name : Escape(row.Name));
             UiKit.Place(_left.gameObject, x, 0, Math.Max(8, _w - actionsWidth - valueWidth - 10 - meals * (icon + 2) - x), _h);
             _left.alpha = row.Dead ? 0.55f : 1f;
             _button.interactable = false;

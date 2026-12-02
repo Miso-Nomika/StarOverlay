@@ -68,9 +68,13 @@ internal sealed class IconStrip
     /// <summary>How many rows a list has: its icons, or in columns the rows of the longest column (all columns scroll together).</summary>
     public static int TotalRows(WidgetDto widget) => Grouped(widget) ? Columns(widget).Max(column => column.Count) : widget.Icons.Count;
 
-    /// <summary>Lays the icons out from (0, y) in the width given; returns the height used. A list can show only <paramref name="count"/> rows from the row <paramref name="first"/> on.</summary>
-    public double Apply(WidgetDto widget, double y, double width, int first = 0, int count = int.MaxValue)
+    /// <summary>
+    /// Lays the icons out from (0, y) in the width given; returns the height used. With a <paramref name="viewport"/> (a clipped box of the height <paramref name="viewHeight"/> whose top is
+    /// where the rows start) a pressable list is scrolled by <paramref name="scroll"/> pixels: its rows are drawn in the viewport, the one at the edge cut by it.
+    /// </summary>
+    public double Apply(WidgetDto widget, double y, double width, double scroll = 0, double viewHeight = 0, Transform viewport = null)
     {
+        var pixels = viewport != null && widget.IconsClickable;
         var list = widget.IconsClickable; // a pressable list: one wide row per icon with its name and on/off
         var size = widget.IconSize > 0 ? widget.IconSize : list ? ListIconSize : DefaultSize;
         _placed = new List<IconDto>();
@@ -81,8 +85,9 @@ internal sealed class IconStrip
             var rowCount = columns.Max(column => column.Count);
             var head = HeaderHeightOf(widget);
             var gap = GapOf(widget);
-            var firstRow = Math.Clamp(first, 0, rowCount);
-            var shownRows = Math.Min(count, rowCount - firstRow);
+            var rowStep = size + gap;
+            var firstRow = pixels ? Math.Clamp((int)Math.Floor(scroll / rowStep), 0, rowCount) : 0;
+            var shownRows = pixels ? Math.Clamp((int)Math.Ceiling((scroll + viewHeight) / rowStep) - firstRow, 0, rowCount - firstRow) : rowCount;
             var columnWidth = (width - Gap * (columns.Count - 1)) / columns.Count;
             for (var g = 0; g < columns.Count; g++)
             {
@@ -99,7 +104,8 @@ internal sealed class IconStrip
                 for (var r = 0; r < shownRows && firstRow + r < columns[g].Count; r++)
                 {
                     var cell = CellAt(_placed.Count);
-                    cell.Place(g * (columnWidth + Gap), y + head + r * (size + gap), size, columnWidth, false);
+                    cell.SetParent(pixels ? viewport : _parent);
+                    cell.Place(g * (columnWidth + Gap), pixels ? (firstRow + r) * rowStep - scroll : y + head + r * (size + gap), size, columnWidth, false);
                     cell.Bind(columns[g][firstRow + r], true, false, true);
                     _placed.Add(columns[g][firstRow + r]);
                 }
@@ -107,27 +113,29 @@ internal sealed class IconStrip
 
             for (var g = columns.Count; g < _headers.Count; g++) _headers[g].gameObject.SetActive(false);
             ApplyBadge(widget, y, width, head);
-            used = head + shownRows * (size + gap);
+            used = pixels ? head + viewHeight : head + shownRows * (size + gap);
         }
         else
         {
             foreach (var header in _headers) header.gameObject.SetActive(false);
             if (_badge != null) _badge.gameObject.SetActive(false);
             var icons = widget.Icons;
-            var firstIcon = Math.Clamp(first, 0, icons.Count);
-            var shown = Math.Min(count, icons.Count - firstIcon);
+            var rowStep = size + GapOf(widget);
+            var firstIcon = pixels ? Math.Clamp((int)Math.Floor(scroll / rowStep), 0, icons.Count) : 0;
+            var shown = pixels ? Math.Clamp((int)Math.Ceiling((scroll + viewHeight) / rowStep) - firstIcon, 0, icons.Count - firstIcon) : icons.Count;
             var perRow = list || widget.IconsVertical ? 1 : Math.Max(1, (int)((width + Gap) / (size + Gap)));
             for (var i = 0; i < shown; i++)
             {
                 var cell = CellAt(i);
                 var x = i % perRow * (size + Gap);
-                var top = y + i / perRow * (size + Gap);
+                var top = pixels ? (firstIcon + i) * rowStep - scroll : y + i / perRow * (size + Gap);
+                cell.SetParent(pixels ? viewport : _parent);
                 cell.Place(x, top, size, list ? width : 0, list && widget.IconsRemovable);
                 cell.Bind(icons[firstIcon + i], list, list && widget.IconsRemovable);
                 _placed.Add(icons[firstIcon + i]);
             }
 
-            used = (shown == 0 ? 0 : (shown - 1) / perRow + 1) * (size + Gap);
+            used = pixels ? viewHeight : (shown == 0 ? 0 : (shown - 1) / perRow + 1) * (size + Gap);
         }
 
         for (var i = _placed.Count; i < _cells.Count; i++) _cells[i].Hide();
@@ -235,6 +243,7 @@ internal sealed class IconStrip
         readonly Image _accent;     // the bar at the left of the row that is the current one (a list in columns)
         double _end, _rowWidth;
         readonly Image _hitBack;
+        readonly Image _bar;        // the bar that drains across the row of a pressable list while the time of its icon runs (gauge "bar")
         readonly TextMeshProUGUI _name;
         readonly TextMeshProUGUI _state;
         readonly GameObject _removeButton;
@@ -265,6 +274,8 @@ internal sealed class IconStrip
             _hit = rowLabel.transform.parent.gameObject;
             _hitBack = _hit.GetComponent<Image>();
             UiKit.Stretch(_hit);
+            _bar = UiKit.Box("Bar", _root.transform, new Color(0.31f, 0.76f, 0.97f, 0.6f)); // under the picture and the texts, takes no click
+            _bar.gameObject.SetActive(false);
             _box = UiKit.Node("Box", _root.transform);
             var art = UiKit.Node("Art", _box.transform); // the picture with its ring: one group, so its opacity does not touch the texts
             UiKit.Stretch(art);
@@ -327,6 +338,12 @@ internal sealed class IconStrip
         }
 
         const double RemoveSize = 22;
+
+        /// <summary>Moves the cell under another parent (the clipped viewport of a scrolling list, or the body).</summary>
+        public void SetParent(Transform parent)
+        {
+            if (_root.transform.parent != parent) _root.transform.SetParent(parent, false);
+        }
 
         public void Place(double x, double y, double size, double width, bool removable)
         {
@@ -423,6 +440,19 @@ internal sealed class IconStrip
             }
 
             var gauge = icon.Gauge;
+            // the gauge "bar": across the row of a list, full when the time begins and empty at its end; nothing while there is no time to count
+            var barShare = gauge == "bar" && _hit.activeSelf && !icon.Dim && icon.EndsAtMs > 0 && icon.TotalMs > 0 ? Mathf.Clamp01((float)((icon.EndsAtMs - nowMs) / (double)icon.TotalMs)) : 0f;
+            _bar.gameObject.SetActive(barShare > 0f);
+            if (barShare > 0f)
+            {
+                var barRect = UiKit.Rt(_bar.gameObject);
+                barRect.anchorMin = Vector2.zero;
+                barRect.anchorMax = new Vector2(barShare, 1f);
+                barRect.offsetMin = Vector2.zero;
+                barRect.offsetMax = Vector2.zero;
+                _bar.color = UiKit.Rgb(icon.Color == 0 ? 0x4FC3F7 : icon.Color, 0.6f);
+            }
+
             var show = gauge is "ring" or "ring-reverse";
             _track.gameObject.SetActive(show);
             _outerTrack.gameObject.SetActive(show && _dual);

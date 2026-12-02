@@ -26,6 +26,25 @@ static class ItemLink
         }
     }
 
+    /// <summary>
+    /// A shared position in a message: the game's map opens at it, through the game's own chat_main_vm.onClickPositionShare(link) with the link the game
+    /// builds for the message (type 13, PlaceHolderScenePosition). <paramref name="ordinal"/> is which shared position of the message (0 = the first).
+    /// </summary>
+    internal static bool OpenPosition(string channel, long msgId, int ordinal)
+    {
+        var type = ChannelType(channel);
+        if (type == 0 || msgId == 0 || ordinal < 0) return false;
+        try
+        {
+            GameLua.Execute(PositionScript.Replace("@TYPE@", type.ToString()).Replace("@MSG@", msgId.ToString()).Replace("@ORDINAL@", ordinal.ToString()));
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     // the numbers of the game's E.ChatChannelType for the channel names of the service (LiveChat.ChannelName)
     static int ChannelType(string channel) => channel switch
     {
@@ -76,5 +95,36 @@ local list = find(root, 'main_chat_pc(Clone)')
 local anchor = list and find(list, 'node_dialogue') or root
 local rect = anchor:GetComponent('RectTransform')
 vm.onClickItemShare(link, rect, captured.message)
+";
+
+    const string PositionScript = @"
+local data = _G.Z.DataMgr.Get('chat_main_data')
+local queue = data:GetChannelQueueByChannelId(@TYPE@)
+local found
+if queue then
+  for _, entry in pairs(queue) do
+    if entry.ChitChatMsg and entry.ChitChatMsg.msgId == @MSG@ then found = entry end
+  end
+end
+if not found then error('message not in the game chat data') end
+local vm = package.loaded['ui.view_model.chat_main_vm']
+local captured
+local original = vm.addLinkClick
+vm.addLinkClick = function(_, _, links, message) captured = { links = links, message = message } end
+local ok, err = pcall(vm.GetShowMsg, found)
+vm.addLinkClick = original
+if not ok then error(tostring(err)) end
+if not captured or not captured.links then error('the message has no links') end
+local link
+local seen = 0
+for i = 1, #captured.links do
+  local candidate = captured.links[i]
+  if candidate.type == 13 and candidate.value then
+    if seen == @ORDINAL@ then link = candidate break end
+    seen = seen + 1
+  end
+end
+if not link then error('the position is not in the message') end
+vm.onClickPositionShare(link)
 ";
 }

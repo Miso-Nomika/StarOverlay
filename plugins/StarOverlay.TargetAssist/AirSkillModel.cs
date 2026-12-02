@@ -1,0 +1,116 @@
+using System.Globalization;
+using System.Text.Json;
+using StarOverlay.Framework;
+
+namespace StarOverlay.TargetPick;
+
+/// <summary>
+/// The skills of "땅/공중 형태 고정" in the settings of "연속 입력": a skill on this list (one that has a ground and a sky form, like 공중 반격 or 찰나) is always played in the form its row says, whatever the player stands on:
+/// "공중" plays the sky form also on the ground, "땅" plays the ground form also in the air. The list is kept in the plugin settings as a JSON list of {id, ground} (a list of plain numbers made before is read as sky forms); the editor adds a
+/// skill from the skills pressed lately or by its number, switches the form of a row with its button, and deletes one at a time.
+/// </summary>
+public sealed class AirSkillModel(Func<string, string?> read, Action<string, string> write)
+{
+    public const string SettingKey = "air-skills";
+    private const string OldSettingKey = "hop-skills";
+
+    private sealed class Item
+    {
+        public int Id { get; set; }
+
+        public bool Ground { get; set; }
+    }
+
+    private static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    private readonly object _lock = new();
+
+    private List<Item> Load()
+    {
+        var text = read(SettingKey);
+        var old = string.IsNullOrWhiteSpace(text);
+        if (old) text = read(OldSettingKey);
+        if (string.IsNullOrWhiteSpace(text)) return [];
+        try
+        {
+            var items = old
+                ? (JsonSerializer.Deserialize<List<int>>(text, Options) ?? []).Select(id => new Item { Id = id }).ToList()
+                : JsonSerializer.Deserialize<List<Item>>(text, Options) ?? [];
+            return items.Where(item => item.Id > 0).GroupBy(item => item.Id).Select(group => group.First()).ToList();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private void Save(List<Item> items) => write(SettingKey, JsonSerializer.Serialize(items, Options));
+
+    private IReadOnlyList<int> IdsOf(bool ground)
+    {
+        lock (_lock) return Load().Where(item => item.Ground == ground).SelectMany(item => SkillBook.MembersOf(item.Id).Append(item.Id)).Distinct().OrderBy(id => id).ToArray();
+    }
+
+    /// <summary>The skill numbers (every form of each skill) played in their sky form also on the ground.</summary>
+    public IReadOnlyList<int> SkyIds() => IdsOf(false);
+
+    /// <summary>The skill numbers (every form of each skill) played in their ground form also in the air.</summary>
+    public IReadOnlyList<int> GroundIds() => IdsOf(true);
+
+    private static string Picture(int id)
+    {
+        var icon = SkillBook.IconOf(id);
+        return icon.Length == 0 || icon.IndexOfAny(['/', '\\', ':']) >= 0 || icon.Contains("..") ? "" : "tex:" + icon;
+    }
+
+    private static string Key(int id) => id.ToString(CultureInfo.InvariantCulture);
+
+    public IReadOnlyList<EditRowView> Rows()
+    {
+        lock (_lock)
+            return Load().Select(item => new EditRowView(Key(item.Id), SkillBook.NameOf(item.Id) + " (" + Key(item.Id) + ")", Picture(item.Id), [new EditFieldView("mode", "형태", item.Ground ? "땅" : "공중", false)])).ToArray();
+    }
+
+    /// <summary>The skills pressed lately that are not on the list yet.</summary>
+    public IReadOnlyList<EditCandidateView> Candidates()
+    {
+        List<int> known;
+        lock (_lock) known = Load().Select(item => item.Id).ToList();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return SkillRepeat.RecentlyPressed(now, long.MaxValue).Select(pair => pair.Skill).Where(id => !known.Contains(id))
+            .Select(id => new EditCandidateView(Key(id), SkillBook.NameOf(id), Picture(id), "")).ToArray();
+    }
+
+    /// <summary>What the editor did: add (a number or a candidate, as a sky form), delete, up, down, or the field "mode" (the form: sky or ground).</summary>
+    public void Apply(EditOp op)
+    {
+        lock (_lock)
+        {
+            var items = Load();
+            if (!int.TryParse(op.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) || id <= 0) return;
+            var index = items.FindIndex(item => item.Id == id);
+            switch (op.Action)
+            {
+                case "add" when index < 0:
+                    items.Add(new Item { Id = id });
+                    break;
+                case "delete" when index >= 0:
+                    items.RemoveAt(index);
+                    break;
+                case "up" when index > 0:
+                    (items[index - 1], items[index]) = (items[index], items[index - 1]);
+                    break;
+                case "down" when index >= 0 && index < items.Count - 1:
+                    (items[index + 1], items[index]) = (items[index], items[index + 1]);
+                    break;
+                case "field" when index >= 0 && op.Value == "mode":
+                    items[index].Ground = !items[index].Ground;
+                    break;
+                default:
+                    return;
+            }
+
+            Save(items);
+        }
+    }
+}

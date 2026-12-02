@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- the inside of StarOverlay (the service and our own plugins): translation, the plugin host, the state only one plugin owns. Not part of the public SDK
+       (StarOverlay.Framework), so it can change from one version to the next. The types keep the StarOverlay.Framework namespace. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>StarOverlay.Framework</RootNamespace>
+    <Version>0.4.12</Version>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(DevTools)' == 'true'">
+    <!-- a development build (build/release.ps1 -Dev) carries the packet viewer; a release build does not -->
+    <DefineConstants>$(DefineConstants);DEV_TOOLS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.10" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.10" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StarOverlay.Framework\StarOverlay.Framework.csproj" />
+  </ItemGroup>
+
+</Project>

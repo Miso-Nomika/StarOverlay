@@ -17,7 +17,14 @@ internal sealed class UiRoot
     readonly HashSet<string> _off = new();
     GameObject _canvasObject;
 
-    public UiRoot(PipeLink link) => _link = link;
+    public UiRoot(PipeLink link)
+    {
+        _link = link;
+        Current = this;
+    }
+
+    /// <summary>The root of this agent (the targeting plugin draws its aim cross on the canvas of the shared windows).</summary>
+    public static UiRoot Current { get; private set; }
 
     public Canvas Canvas { get; private set; }
 
@@ -364,7 +371,8 @@ internal sealed class UiRoot
             }
         }
 
-        if (ChatCanvas != null && Time.realtimeSinceStartup >= _nextTabCheck)
+        if (chat == null) _tabOpen = false; // no chat window of ours (the chat plugin is off): the game's chat is not looked at
+        else if (ChatCanvas != null && Time.realtimeSinceStartup >= _nextTabCheck)
         {
             _nextTabCheck = Time.realtimeSinceStartup + 0.1f;
             _tabOpen = GameChatUi.ChannelTabOpen();

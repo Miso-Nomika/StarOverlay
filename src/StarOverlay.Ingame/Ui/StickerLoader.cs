@@ -37,6 +37,9 @@ static class StickerLoader
     static readonly Dictionary<string, Pending> Loading = new();
     static readonly HashSet<string> Failed = new();
 
+    /// <summary>Whether a picture can be asked for now: the client's list is read and the game's loader is up.</summary>
+    internal static bool Ready => _names != null && GameLua.Ready;
+
     /// <summary>Starts reading the client's address list (once, on another thread).</summary>
     internal static void Prepare()
     {
@@ -123,6 +126,7 @@ static class StickerLoader
     {
         if (Loading.ContainsKey(code)) return true;
         if (Failed.Contains(code)) return false;
+        if (!GameLua.Ready) return false; // the game is still starting: asked again later
         var texture = Resolve(code);
         if (texture == null) return false;
         try

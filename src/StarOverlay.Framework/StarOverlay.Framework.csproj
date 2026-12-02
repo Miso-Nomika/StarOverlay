@@ -1,16 +1,14 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- the public SDK an outside plugin maker refers to: the plugin contracts, the game data a plugin reads, a few general helpers.
+       The inside of StarOverlay (translation, the plugin host, plugin-only state) is StarOverlay.Services. -->
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>StarOverlay.Framework</RootNamespace>
-    <Version>0.4.11</Version>
+    <Version>0.4.12</Version>
   </PropertyGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.10" />
-  </ItemGroup>
 
   <ItemGroup>
     <!-- a file next to the program, not inside the dll: only the service reads it, the installer program (which also refers to this project) does not carry it -->

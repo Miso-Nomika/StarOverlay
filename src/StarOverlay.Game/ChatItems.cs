@@ -17,19 +17,32 @@ internal static class ChatItems
     /// <summary>Where the k-th item link sits inside the text of a line (the window shows the item name there, as a link).</summary>
     public static string Marker(int index) => "\uE000" + index + "\uE001";
 
-    /// <summary>The text of a line with the item names in place of its markers ("[이름]").</summary>
+    /// <summary>The text of a line with the item names (or shared positions) in place of its markers ("[이름]").</summary>
     public static string Expand(ChatLineView line)
     {
         var text = line.Text;
         var links = line.Links;
         if (links == null || links.Count == 0) return text;
-        for (var i = links.Count - 1; i >= 0; i--) text = text.Replace(Marker(i), "[" + ItemBook.NameOf(links[i].ItemId) + "]");
+        for (var i = links.Count - 1; i >= 0; i--) text = text.Replace(Marker(i), Token(links[i]));
         return text;
+    }
+
+    /// <summary>How a link reads inside the text: "[아이템 이름]", or for a shared position "[몽테놀 계곡 60 채널 (375, 326, 123)]".</summary>
+    public static string Token(ChatLink link) => "[" + (link.Place.Length > 0 ? link.Place : ItemBook.NameOf(link.ItemId)) + "]";
+
+    /// <summary>
+    /// The text of a shared position, the way the game's chat writes it (its ChatHyperlink row 3000002: "{장소} {라인} 채널 ({x}, {y}, {z})").
+    /// The scene name is left out when it is not known.
+    /// </summary>
+    public static string PlaceText(string scene, int line, int x, int y, int z)
+    {
+        var rest = $"{line} 채널 ({x}, {y}, {z})";
+        return scene.Length > 0 ? scene + " " + rest : rest;
     }
 
     /// <summary>
     /// The text and the item links of a message. A hypertext message has no text of its own: the game sends placeholders (strings and items)
-    /// that are shown one after another, so the text is those strings in order with a marker where each item goes. Other placeholders
+    /// that are shown one after another, so the text is those strings in order with a marker where each item or shared position goes. Other placeholders
     /// and broken ones are skipped.
     /// </summary>
     public static (string Text, IReadOnlyList<ChatLink> Links) Compose(ChatMsgInfo info)
@@ -53,6 +66,19 @@ internal static class ChatItems
                     if (id == 0) continue;
                     text.Append(Marker(links.Count));
                     links.Add(new ChatLink((int)id, Math.Max(1L, (long)(item.ItemDetail?.Count ?? 1))));
+                }
+                catch (InvalidProtocolBufferException)
+                {
+                }
+            }
+            else if (holder.Type == PlaceHolderType.ScenePosition)
+            {
+                try
+                {
+                    var place = PlaceHolderScenePosition.Parser.ParseFrom(holder.BytesContent);
+                    if (place.SceneId == 0) continue;
+                    text.Append(Marker(links.Count));
+                    links.Add(new ChatLink(0, 1, PlaceText(GameCapture.PlaceName(place.SceneId), place.LineId, place.PositionX, place.PositionY, place.PositionZ)));
                 }
                 catch (InvalidProtocolBufferException)
                 {

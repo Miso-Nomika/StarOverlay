@@ -437,10 +437,11 @@ static class GameChatUi
         }
 
         _chat = null;
-        // the whole search walks every screen element of the game, so while the chat is not there (loading, inventory) it is done
-        // twice a second at most
+        // the whole search walks every screen element of the game, so while the chat is not there it is done twice a second at most; while the chat
+        // found before still exists and is only hidden (an inventory or full-screen window covers it) it comes back by itself, so the walk (only for a
+        // chat the game made anew) waits much longer
         if (Time.realtimeSinceStartup < _nextSearch) return null;
-        _nextSearch = Time.realtimeSinceStartup + 0.5f;
+        _nextSearch = Time.realtimeSinceStartup + (_lastChat != null ? 3f : 0.5f);
         foreach (var canvas in UnityEngine.Object.FindObjectsOfType<Canvas>())
         {
             if (canvas == null || !canvas.isRootCanvas || canvas.name.StartsWith("StarOverlay", StringComparison.Ordinal)) continue;

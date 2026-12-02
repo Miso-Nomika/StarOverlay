@@ -26,6 +26,7 @@ public class AgentBehaviour : MonoBehaviour
         {
             if (Link == null) return;
             _ui ??= new UiRoot(Link);
+            StickerLoader.Prepare(); // the client's list of pictures is read from the start (once), not when the first sticker comes
             if (Time.realtimeSinceStartup >= _nextHud)
             {
                 _nextHud = Time.realtimeSinceStartup + 0.1f; // ten times a second
@@ -40,6 +41,7 @@ public class AgentBehaviour : MonoBehaviour
             Skills.HeldSkillRepeater.Tick();
             Presets.PresetBridge.Tick();
             Party.PartyBridge.Tick();
+            Targeting.TargetAssistBridge.Tick();
             GameImages.Poll();
             _ui.Tick();
             GameChatInput.Poll();
@@ -57,9 +59,8 @@ public class AgentBehaviour : MonoBehaviour
                 else if (message.T == MessageType.Records) _ui.OnRecords(message.Window, message.Records);
                 else if (message.T == MessageType.Record) _ui.OnRecord(message.Window, message.Record);
                 else if (message.T == MessageType.Tables && message.Root != null) TableDump.Request(Link, message.Root);
-                else if (message.T == MessageType.Repeat && message.Repeat != null) Skills.HeldSkillRepeater.Apply(message.Repeat, Link);
-                else if (message.T == MessageType.Preset && message.Preset != null) Presets.PresetBridge.Apply(message.Preset, Link);
-                else if (message.T == MessageType.Party && message.Party != null) Party.PartyBridge.Apply(message.Party, Link);
+                else if (message.T == MessageType.State && message.State != null) ApplyState(message.State);
+                else if (message.T == MessageType.Call && message.Call != null) GameCommands.Run(message.Call, Link);
                 else if (message.T == MessageType.Err) Plugin.L.LogWarning("service: " + message.Error);
             }
 
@@ -75,6 +76,27 @@ public class AgentBehaviour : MonoBehaviour
         {
             // a failure here must not reach the game; log a few and carry on
             if (_errors++ < 10) Plugin.L.LogError("agent update: " + e);
+        }
+    }
+
+    /// <summary>The newest state of one of our plugin parts: handed to the part it belongs to (an unknown key or a state that cannot be read is skipped).</summary>
+    void ApplyState(StateDto state)
+    {
+        switch (state.Key)
+        {
+            case StateKey.Repeat when ProtocolJson.ReadState<RepeatDto>(state) is { } repeat:
+                Skills.HeldSkillRepeater.Apply(repeat, Link);
+                break;
+            case StateKey.Preset when ProtocolJson.ReadState<PresetDto>(state) is { } preset:
+                Presets.PresetBridge.Apply(preset, Link);
+                break;
+            case StateKey.Party when ProtocolJson.ReadState<PartyDto>(state) is { } party:
+                Party.PartyBridge.Apply(party, Link);
+                break;
+            case StateKey.Target when ProtocolJson.ReadState<TargetDto>(state) is { } target:
+                Targeting.TargetAssistBridge.Apply(target, Link);
+                Skills.HeldSkillRepeater.ApplyCombat(target, Link);
+                break;
         }
     }
 }

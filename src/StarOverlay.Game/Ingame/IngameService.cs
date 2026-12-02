@@ -44,27 +44,37 @@ public sealed class IngameService : IDisposable
         AssetsRoot = assetsRoot;
         SkillRepeat.Changed += SendRepeat;
         QuickPreset.Changed += SendPreset;
+        TargetAssist.Changed += SendTarget;
         LiveParty.Changed += SendParty;
+        GameLink.Attach(SendCall);
+    }
+
+    /// <summary>Hands one game request of a plugin to the agent; false while no agent is connected.</summary>
+    bool SendCall(GameCall call)
+    {
+        if (!_connected) return false;
+        return TrySend(new Envelope { T = MessageType.Call, Call = new CallDto { Id = call.Id, PluginId = call.PluginId, Name = call.Name, Args = call.Args } });
     }
 
 
     /// <summary>Tells the agent which skills to repeat while held (also right after it connects).</summary>
     void SendRepeat() =>
-        Send(new Envelope { T = MessageType.Repeat, Repeat = new RepeatDto { Active = SkillRepeat.Active, Skills = SkillRepeat.Skills.ToList(), IntervalMs = SkillRepeat.IntervalMs } });
+        Send(ProtocolJson.State(StateKey.Repeat, new RepeatDto { Active = SkillRepeat.Active, Skills = SkillRepeat.Skills.ToList(), IntervalMs = SkillRepeat.IntervalMs, Early = SkillRepeat.Early, EarlyMs = SkillRepeat.EarlyMs, Rules = SkillRepeat.Rules.ToList(), BuffRules = SkillRepeat.BuffRules.ToList() }));
 
-    /// <summary>Tells the agent whether the quick preset plugin is on and which switch the player asked for (also right after it connects).</summary>
+    /// <summary>Tells the agent whether the targeting plugin is on and its key (also right after it connects).</summary>
+    void SendTarget() =>
+        Send(ProtocolJson.State(StateKey.Target, new TargetDto { Active = TargetAssist.Active, AirSkills = TargetAssist.AirSkills.ToList(), GroundSkills = TargetAssist.GroundSkills.ToList(), DetectDistance = TargetAssist.DetectDistance, ReleaseDistance = TargetAssist.ReleaseDistance, ShowList = TargetAssist.ShowList, ShowOffscreen = TargetAssist.ShowOffscreen, CenterFix = TargetAssist.CenterFix, SwitchOnKill = TargetAssist.SwitchOnKill, HoldMs = TargetAssist.HoldMs, AimHeightPercent = TargetAssist.AimHeight, ShowAim = TargetAssist.ShowAim, AreaSelect = TargetAssist.AreaSelect, AcquirePx = TargetAssist.AcquirePx, ReleasePx = TargetAssist.ReleasePx, ShowCircles = TargetAssist.ShowCircles, ManualAim = TargetAssist.ManualAim, BlockGameAuto = TargetAssist.BlockGameAuto, SwitchMargin = TargetAssist.SwitchMargin }));
+
+    /// <summary>Tells the agent whether the quick preset plugin is on and whether a refresh was asked for (also right after it connects).</summary>
     void SendPreset()
     {
         var (request, serial) = QuickPreset.Pending;
-        Send(new Envelope { T = MessageType.Preset, Preset = new PresetDto { Active = QuickPreset.Active, Request = request, Serial = serial, HaveItems = QuickPreset.Items.Count > 0 } });
+        Send(ProtocolJson.State(StateKey.Preset, new PresetDto { Active = QuickPreset.Active, Request = request, Serial = serial, HaveItems = QuickPreset.Items.Count > 0 }));
     }
 
-    /// <summary>Tells the agent whether the party join plugin is on, whose master score it is to read, and the answer the player gave to an application (also right after it connects).</summary>
-    void SendParty()
-    {
-        var (request, serial) = LiveParty.Pending;
-        Send(new Envelope { T = MessageType.Party, Party = new PartyDto { Active = LiveParty.Active, Need = LiveParty.Need.ToList(), Request = request, Serial = serial } });
-    }
+    /// <summary>Tells the agent whether the party join plugin is on and whose master score it is to read (also right after it connects).</summary>
+    void SendParty() =>
+        Send(ProtocolJson.State(StateKey.Party, new PartyDto { Active = LiveParty.Active, Need = LiveParty.Need.ToList() }));
 
     public string? AssetsRoot { get; }
 
@@ -107,6 +117,10 @@ public sealed class IngameService : IDisposable
     public void Dispose()
     {
         SkillRepeat.Changed -= SendRepeat;
+        TargetAssist.Changed -= SendTarget;
+        QuickPreset.Changed -= SendPreset;
+        LiveParty.Changed -= SendParty;
+        GameLink.Detach(SendCall);
         _stop.Cancel();
         CloseClient();
         try
@@ -181,6 +195,7 @@ public sealed class IngameService : IDisposable
         SendRepeat(); // a reconnecting agent learns the chosen skills again
         SendPreset();
         SendParty();
+        SendTarget();
         lock (_state) _lastWindows = ""; // the new client gets everything again
         _connected = true;
         _dirty = true;
@@ -230,6 +245,7 @@ public sealed class IngameService : IDisposable
                 GpuMemory.Watching = false; // nobody looks at a settings window any more
             }
 
+            GameLink.FailAll(GameLink.Disconnected); // no answer can come any more
             AgentDisconnected?.Invoke();
         }
     }
@@ -285,6 +301,25 @@ public sealed class IngameService : IDisposable
         }
     }
 
+    /// <summary>As <see cref="Send"/>; false when there is no agent or the pipe failed.</summary>
+    bool TrySend(Envelope message)
+    {
+        var line = ProtocolJson.Write(message);
+        lock (_write)
+        {
+            if (_writer is null) return false;
+            try
+            {
+                _writer.WriteLine(line);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+    }
+
     /// <summary>Applies one message from the agent. Public so tests can drive it without a pipe.</summary>
     public void Handle(Envelope message)
     {
@@ -307,6 +342,9 @@ public sealed class IngameService : IDisposable
             case MessageType.TablesDone:
                 if (message.Written == true) TablesWritten?.Invoke();
                 break;
+            case MessageType.CallResult when message.CallResult is not null:
+                GameLink.Complete(message.CallResult.Id, message.CallResult.Ok, message.CallResult.Result);
+                break;
             case MessageType.Msg when message.Msg is not null:
                 NetMessage?.Invoke(message.Msg);
                 break;
@@ -317,6 +355,10 @@ public sealed class IngameService : IDisposable
                 break;
             case MessageType.Cmd when message.Cmd is { Action: CommandAction.Presets } listed:
                 QuickPreset.SetItems(ParsePresets(listed.Value));
+                _dirty = true;
+                break;
+            case MessageType.Cmd when message.Cmd is { Action: CommandAction.TargetList } enemies:
+                TargetAssist.SetCandidates(enemies.Value);
                 _dirty = true;
                 break;
             case MessageType.Cmd when message.Cmd is { Action: CommandAction.PartyScores } scores:
@@ -372,7 +414,7 @@ public sealed class IngameService : IDisposable
         var split = cmd.Key.IndexOf(':');
         if (split <= 0) return;
         var colon = cmd.Value.IndexOf(':');
-        var prefixed = colon > 0 && cmd.Value[..colon] is "field" or "set";
+        var prefixed = colon > 0 && cmd.Value[..colon] is "field" or "set" or "choice" or "choice-up" or "choice-down";
         var action = prefixed ? cmd.Value[..colon] : cmd.Value;
         var value = prefixed ? cmd.Value[(colon + 1)..] : "";
         if (_hooks.Host.ApplyEdit(cmd.Window, cmd.Key[..split], new EditOp(action, cmd.Key[(split + 1)..], value))) _dirty = true;
@@ -418,7 +460,7 @@ public sealed class IngameService : IDisposable
                 {
                     if (cmd.Value == "true") _settingsShown.Add(cmd.Window);
                     else _settingsShown.Remove(cmd.Window);
-                    GpuMemory.Watching = _settingsShown.Count > 0; // the card is read only while a settings window is open
+                    GpuMemory.Watching = _settingsShown.Contains(GpuWatchWindow); // the card is read only while the chat settings window (its translation model row) is open
                 }
 
                 break;
@@ -475,6 +517,9 @@ public sealed class IngameService : IDisposable
             case CommandAction.Copy:
                 if (cmd.Value.Length > 0) _hooks.CopyText(cmd.Value.Length > 4000 ? cmd.Value[..4000] : cmd.Value);
                 break;
+            case CommandAction.Prompt when cmd.Key.Length > 0:
+                if (Setting(cmd) is { Kind: "secret" } secret) _hooks.OpenSecret(secret);
+                break;
             case CommandAction.Prompt:
                 _hooks.OpenPrompt();
                 break;
@@ -515,6 +560,9 @@ public sealed class IngameService : IDisposable
     }
 
     readonly HashSet<string> _settingsShown = new();
+
+    /// <summary>The only settings window that shows the graphics memory (the hint under the chat's translation model, read only for a model on this PC).</summary>
+    const string GpuWatchWindow = "chat";
 
     void SendRecords(string window)
     {

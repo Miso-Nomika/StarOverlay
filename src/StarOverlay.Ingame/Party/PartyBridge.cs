@@ -8,9 +8,9 @@ namespace StarOverlay.Ingame.Party;
 
 /// <summary>
 /// The agent's part of the plugin "파티 가입". While the plugin is on it reads the master score of every applicant once (the game's own request for a
-/// character's data, the one its character card uses, without opening the card) and sends it to the service, and it hands the answer the player
-/// pressed (accept or reject) to the game by calling the game's own function for it, the way the game's application screen does. While the plugin is off
-/// it does nothing at all.
+/// character's data, the one its character card uses, without opening the card) and sends it to the service, and it hands an accept or reject (the game
+/// operations "party.accept" / "party.reject", GameCommands) to the game by calling the game's own function for it, the way the game's application screen
+/// does. While the plugin is off it reads nothing.
 /// </summary>
 static class PartyBridge
 {
@@ -19,7 +19,6 @@ static class PartyBridge
     const float GiveUpAfter = 10f; // seconds to wait for the game's answer
 
     static bool _active;
-    static int _serial = -1; // the first message after the agent started only tells where the counter is: an old accept or reject is never done again
     static PipeLink _link;
     static readonly HashSet<long> Asked = new();
     static readonly Queue<long> Waiting = new();
@@ -29,7 +28,7 @@ static class PartyBridge
     static float _retryAt; // the game's Lua was not up when a request was to start: the next one waits a moment
     const int Unknown = -2; // sent when the game gave no score (shown as "-" instead of waiting for ever)
 
-    /// <summary>The service says whether the plugin is on, whose master score is wanted, and what the player pressed (<c>Serial</c> counts the presses).</summary>
+    /// <summary>The service says whether the plugin is on and whose master score is wanted.</summary>
     public static void Apply(PartyDto dto, PipeLink link)
     {
         _link = link;
@@ -41,24 +40,9 @@ static class PartyBridge
             _current = 0;
         }
 
-        if (!_active)
-        {
-            _serial = dto.Serial;
-            return;
-        }
-
+        if (!_active) return;
         foreach (var id in dto.Need)
             if (Asked.Add(id)) Waiting.Enqueue(id);
-
-        if (_serial < 0)
-        {
-            _serial = dto.Serial;
-            return;
-        }
-
-        if (dto.Serial == _serial) return;
-        _serial = dto.Serial;
-        Deal(dto.Request);
     }
 
     /// <summary>Every frame: starts the next score request and looks at the one on its way (only while there is one).</summary>
@@ -108,24 +92,27 @@ static class PartyBridge
         _current = 0;
     }
 
-    static void Deal(string request)
+    /// <summary>
+    /// The game operations "party.accept" / "party.reject": hands the answer to the application <paramref name="applyId"/> to the game. The answer is ok or failed;
+    /// while the plugin is on, its window learns of it as before (the application leaves the list, or the row says it failed).
+    /// </summary>
+    internal static string Deal(bool accept, string applyId)
     {
-        var colon = request.IndexOf(':');
-        if (colon <= 0) return;
-        var kind = request[..colon];
-        var applyId = request[(colon + 1)..];
-        if (kind is not ("accept" or "reject") || applyId.Length == 0 || !IsPlain(applyId)) return;
+        applyId ??= "";
+        if (applyId.Length == 0 || !IsPlain(applyId)) return "failed";
         string answer;
         try
         {
-            answer = GameLua.Query(DealScript.Replace("@ID@", applyId).Replace("@AGREE@", kind == "accept" ? "true" : "false"));
+            answer = GameLua.Query(DealScript.Replace("@ID@", applyId).Replace("@AGREE@", accept ? "true" : "false"));
         }
         catch (Exception)
         {
             answer = "failed";
         }
 
-        Send(CommandAction.PartyDealt, applyId, answer == "ok" ? "ok" : "failed");
+        answer = answer == "ok" ? "ok" : "failed";
+        if (_active) Send(CommandAction.PartyDealt, applyId, answer);
+        return answer;
     }
 
     /// <summary>An application id is letters, digits and the colon and hyphen the game uses ("p:564505997:43216926"): it is written into a Lua string, so nothing else gets in.</summary>

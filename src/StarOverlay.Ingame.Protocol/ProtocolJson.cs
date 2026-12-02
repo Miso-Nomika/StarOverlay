@@ -7,7 +7,7 @@ namespace StarOverlay.Ingame.Protocol;
 public static class Protocol
 {
     /// <summary>Raised when the message set changes in a way an older side cannot read.</summary>
-    public const int Version = 1;
+    public const int Version = 2; // 2: the plugin states are one "state" message, game operations are "call" / "call-result"
 
     /// <summary>Largest line either side accepts. A meter snapshot is small; a long 20-person raid record is a few MB.</summary>
     public const int MaxLineBytes = 8 * 1024 * 1024;
@@ -47,6 +47,24 @@ public static class ProtocolJson
 
     /// <summary>One window as text: two windows with the same text look the same.</summary>
     public static string WriteWindow(WindowDto window) => JsonSerializer.Serialize(window, Options);
+
+    /// <summary>The state message of one plugin part (<see cref="StateKey"/>).</summary>
+    public static Envelope State<T>(string key, T value) =>
+        new() { T = MessageType.State, State = new StateDto { Key = key, Json = JsonSerializer.Serialize(value, Options) } };
+
+    /// <summary>The state inside a state message; null when it is missing or cannot be read.</summary>
+    public static T? ReadState<T>(StateDto? state) where T : class
+    {
+        if (state is null || string.IsNullOrEmpty(state.Json)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(state.Json, Options);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     public static Envelope? Read(string line)
     {

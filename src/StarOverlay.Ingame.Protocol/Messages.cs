@@ -36,15 +36,14 @@ public static class MessageType
     /// <summary>Service to agent: save the game's tables as JSON into the folder in <c>Root</c> (when they are not there for this game version yet).</summary>
     public const string Tables = "tables";
 
-    /// <summary>Service to agent: the skills to keep firing while their key is held and the repeat interval (an empty list stops the repeating).</summary>
-    public const string Repeat = "repeat";
+    /// <summary>Service to agent: the newest state of one of our plugins that works inside the game (<see cref="StateDto"/>; the keys are in <see cref="StateKey"/>). Sent on every change and right after the agent connects.</summary>
+    public const string State = "state";
 
-    /// <summary>Service to agent: the quick preset plugin is on or off, and the preset the player asked to switch to (or a refresh).</summary>
-    public const string Preset = "preset";
+    /// <summary>Service to agent: a plugin asks for one named game operation (<see cref="CallDto"/>: "lua", "preset.apply" ...). The agent answers each with <see cref="CallResult"/>.</summary>
+    public const string Call = "call";
 
-    /// <summary>Service to agent: the party join plugin is on or off, whose master scores the agent is to read, and the application the player accepted or rejected.</summary>
-    public const string Party = "party";
-
+    /// <summary>Agent to service: the answer to one <see cref="Call"/> (<see cref="CallResultDto"/>, same <c>Id</c>).</summary>
+    public const string CallResult = "call-result";
 
     /// <summary>Agent to service: the tables are saved (<c>Written</c> true: new files, read them again) or could not be (<c>Error</c>).</summary>
     public const string TablesDone = "tables-done";
@@ -72,6 +71,7 @@ public static class CommandAction
     public const string Edit = "edit";                  // editor widget: window = plugin id, key = "<widget id>:<row key>", value = add, delete, up, down, field:<name> or set:<field>=<value>
     public const string Presets = "presets";            // agent: window "quick.preset", value = the presets read from the game, one per line: "kind|id|name|state" (state: current, ready, empty, locked)
     public const string PresetFailed = "preset-failed"; // agent: window "quick.preset", key = "kind:id" that could not be switched to, value = changed (unsaved changes in the game) or failed
+    public const string TargetList = "target-list";     // agent: window "target.assist", value = the enemies the agent sees, one per line: "uuid|name|level|hp|maxHp|metersTimes10|centerPx|flags" (flags: o on the screen, c the game's current target, n the one a key press would pick)
     public const string PartyScores = "party-scores";   // agent: window "party.join", value = master scores read from the game, one per line: "charId|score|shown" (shown 0 = the player keeps it private)
     public const string PartyDealt = "party-dealt";     // agent: window "party.join", key = application id, value = ok (handed to the game) or failed
     public const string SettingsShown = "settings-shown"; // value = true/false: a settings window of this plugin is open in the game (the service may then read the graphics card)
@@ -113,18 +113,64 @@ public sealed class Envelope
 
     public RecordDto? Record { get; set; }
 
-    /// <summary>With <see cref="MessageType.Repeat"/>.</summary>
-    public RepeatDto? Repeat { get; set; }
+    /// <summary>With <see cref="MessageType.State"/>.</summary>
+    public StateDto? State { get; set; }
 
-    /// <summary>With <see cref="MessageType.Preset"/>.</summary>
-    public PresetDto? Preset { get; set; }
+    /// <summary>With <see cref="MessageType.Call"/>.</summary>
+    public CallDto? Call { get; set; }
 
-    /// <summary>With <see cref="MessageType.Party"/>.</summary>
-    public PartyDto? Party { get; set; }
+    /// <summary>With <see cref="MessageType.CallResult"/>.</summary>
+    public CallResultDto? CallResult { get; set; }
 
 }
 
-/// <summary>The quick preset plugin: <see cref="Active"/>, and the newest request ("kind:id" or "refresh") with a number that grows on every request.</summary>
+/// <summary>The keys of <see cref="StateDto"/> and the type its <c>Json</c> holds.</summary>
+public static class StateKey
+{
+    /// <summary><see cref="RepeatDto"/>: "연속 입력".</summary>
+    public const string Repeat = "repeat";
+
+    /// <summary><see cref="TargetDto"/>: "전투 개선" (also read by the repeater for the ground / sky forms).</summary>
+    public const string Target = "target";
+
+    /// <summary><see cref="PresetDto"/>: "빠른 프리셋".</summary>
+    public const string Preset = "preset";
+
+    /// <summary><see cref="PartyDto"/>: "파티 가입".</summary>
+    public const string Party = "party";
+}
+
+/// <summary>The whole state of one plugin part inside the game: <see cref="Key"/> (<see cref="StateKey"/>) and the state as JSON (<see cref="ProtocolJson.State{T}"/> / <see cref="ProtocolJson.ReadState{T}"/>).</summary>
+public sealed class StateDto
+{
+    public string Key { get; set; } = "";
+
+    public string Json { get; set; } = "";
+}
+
+/// <summary>One named game operation a plugin asked for. <see cref="Id"/> matches the answer; <see cref="Args"/> is the operation's text (the Lua code for "lua").</summary>
+public sealed class CallDto
+{
+    public int Id { get; set; }
+
+    public string PluginId { get; set; } = "";
+
+    public string Name { get; set; } = "";
+
+    public string Args { get; set; } = "";
+}
+
+/// <summary>The answer to <see cref="CallDto"/>: <see cref="Ok"/> and the text the operation gave back (or why it failed).</summary>
+public sealed class CallResultDto
+{
+    public int Id { get; set; }
+
+    public bool Ok { get; set; }
+
+    public string Result { get; set; } = "";
+}
+
+/// <summary>The quick preset plugin: <see cref="Active"/>, and the newest refresh ("refresh") with a number that grows on every request. A switch to a preset is the call "preset.apply".</summary>
 public sealed class PresetDto
 {
     public bool Active { get; set; }
@@ -137,16 +183,69 @@ public sealed class PresetDto
     public bool HaveItems { get; set; }
 }
 
-/// <summary>The party join plugin: <see cref="Active"/>, the characters whose master score is still unknown (<see cref="Need"/>), and the newest accept or reject ("accept:id" or "reject:id") with a number that grows on every request.</summary>
+/// <summary>The party join plugin: <see cref="Active"/> and the characters whose master score is still unknown (<see cref="Need"/>). Accept and reject are the calls "party.accept" / "party.reject".</summary>
 public sealed class PartyDto
 {
     public bool Active { get; set; }
 
     public List<long> Need { get; set; } = [];
+}
 
-    public string Request { get; set; } = "";
+/// <summary>The targeting plugin: <see cref="Active"/> and its options (the distances, the list, and the centre correction that keeps the target on the enemy nearest to the middle of the screen).</summary>
+public sealed class TargetDto
+{
+    public bool Active { get; set; }
 
-    public int Serial { get; set; }
+    /// <summary>The skill numbers (all forms) that are played in their sky form also while the player stands on the ground.</summary>
+    public List<int> AirSkills { get; set; } = [];
+
+    /// <summary>The skill numbers (all forms) that are played in their ground form also while the player is in the air.</summary>
+    public List<int> GroundSkills { get; set; } = [];
+
+    /// <summary>How near (meters) an enemy must be to be picked.</summary>
+    public int DetectDistance { get; set; } = 14;
+
+    /// <summary>How far (meters) the game keeps a target.</summary>
+    public int ReleaseDistance { get; set; } = 14;
+
+    /// <summary>The agent reports the enemies it sees (the window lists them).</summary>
+    public bool ShowList { get; set; } = true;
+
+    /// <summary>The report also holds enemies that are not on the screen.</summary>
+    public bool ShowOffscreen { get; set; } = true;
+
+    /// <summary>A new target is taken at once when the current one is gone (killed or out of reach).</summary>
+    public bool SwitchOnKill { get; set; }
+
+    /// <summary>The agent keeps the target on the enemy nearest to the middle of the screen (the centre correction).</summary>
+    public bool CenterFix { get; set; }
+
+    /// <summary>Milliseconds the target is kept while the player attacks and after the last attack before the centre correction may change it.</summary>
+    public int HoldMs { get; set; } = 3000;
+
+    /// <summary>The aim point's height above the middle of the screen, in percent of the screen height.</summary>
+    public int AimHeightPercent { get; set; } = 10;
+
+    /// <summary>The aim point is drawn on the screen (a red cross).</summary>
+    public bool ShowAim { get; set; }
+
+    /// <summary>The main switch: enemies are taken inside the acquire area round the aim point (within the distances) and let go outside the release area (radii in pixels on a 1920x1080 screen); the distances at which the game lets go of a target are raised to the chosen distances and the target is locked. Everything else of the targeting depends on it.</summary>
+    public bool AreaSelect { get; set; }
+
+    public int AcquirePx { get; set; } = 250;
+
+    public int ReleasePx { get; set; } = 400;
+
+    /// <summary>The two areas are drawn as circles.</summary>
+    public bool ShowCircles { get; set; }
+
+    /// <summary>The game's own lock key locks the enemy nearest to the aim point.</summary>
+    public bool ManualAim { get; set; }
+
+    /// <summary>The game's own automatic choice of a target is switched off (while the areas are on).</summary>
+    public bool BlockGameAuto { get; set; }
+    /// <summary>Pixels another enemy must be nearer to the centre before the centre correction switches to it.</summary>
+    public int SwitchMargin { get; set; } = 20;
 }
 
 /// <summary>The skills to repeat while held (game skill ids) and the interval between two repeats in milliseconds.</summary>
@@ -160,6 +259,18 @@ public sealed class RepeatDto
     public List<int> Skills { get; set; } = [];
 
     public int IntervalMs { get; set; } = DefaultInterval;
+
+    /// <summary>The pre-input: a repeat the game turned down is tried again at the next frame instead of one interval later.</summary>
+    public bool Early { get; set; } = true;
+
+    /// <summary>How long (milliseconds) after each input of the repeat the pre-input tries again at every frame (every input starts it again).</summary>
+    public int EarlyMs { get; set; } = 500;
+
+    /// <summary>The conditional rules of skills ("조건부 발동"), each "D:a1,a2": while the condition skill D shows in a slot and can be used, a press of one of the skills A goes out as D.</summary>
+    public List<string> Rules { get; set; } = [];
+
+    /// <summary>The conditional rules of buffs, each "B:N:d1,d2:a1,a2": while the player's own character has the buff B (its table id) with at least N stacks, a press of one of the skills A goes out as the first of the skills D (in their order) that shows in a slot and can be used.</summary>
+    public List<string> BuffRules { get; set; } = [];
 }
 
 /// <summary>Normalized (0..1) rectangle on the 1920x1080 reference canvas, plus window state.</summary>
@@ -282,6 +393,13 @@ public sealed class WidgetDto
     public List<EditRowDto> EditRows { get; set; } = [];
 
     public List<CandidateDto> Candidates { get; set; } = [];
+
+    /// <summary>The words of an editor widget that are not the buff tracker's: the title above the candidates, the line when there are none and the title of the number pad (empty: the buff tracker's).</summary>
+    public string CandidatesTitle { get; set; } = "";
+
+    public string CandidatesEmpty { get; set; } = "";
+
+    public string KeypadTitle { get; set; } = "";
 }
 
 /// <summary>One round icon. No remaining seconds are sent: the agent counts from EndsAtMs (the PC clock of the service) every frame, so a running buff does not change the snapshot.</summary>
@@ -342,10 +460,33 @@ public sealed class EditFieldDto
     public string Value { get; set; } = "";
 
     public bool Toggle { get; set; }
+
+    /// <summary>The field is a number with ▼ / ▲ beside it (they send "field:&lt;name&gt;:down" / "field:&lt;name&gt;:up").</summary>
+    public bool Stepper { get; set; }
+}
+
+public sealed class EditChoiceDto
+{
+    public string Key { get; set; } = "";
+
+    public string Name { get; set; } = "";
+
+    public string Image { get; set; } = "";
+
+    public bool On { get; set; }
+
+    /// <summary>The checklist of the row the line belongs to (opened by the field "choices:&lt;group&gt;"); empty: the one opened by the field "choices".</summary>
+    public string Group { get; set; } = "";
+
+    /// <summary>The place of a checked line in the order of its group (1 first); 0: the group has no order. A line with a place shows its number and up / down buttons.</summary>
+    public int Order { get; set; }
 }
 
 public sealed class EditRowDto
 {
+    /// <summary>The checklist the window opens under the row (empty: the row has none).</summary>
+    public List<EditChoiceDto> Choices { get; set; } = [];
+
     public string Key { get; set; } = "";
 
     public string Name { get; set; } = "";
@@ -385,6 +526,21 @@ public sealed class RowDto
     public int IconColor { get; set; }
 
     public int ProfessionId { get; set; }
+
+    /// <summary>The height of this row (0: the height of the list).</summary>
+    public int Height { get; set; }
+
+    public int BackColor { get; set; }
+
+    public int BackOpacity { get; set; }
+
+    public int FillOpacity { get; set; }
+
+    public int StripeColor { get; set; }
+
+    public int Gap { get; set; } = -1;
+
+    public bool RichName { get; set; }
 
     public bool Cuisine { get; set; }
 
@@ -467,6 +623,9 @@ public sealed class ChatLinkDto
 
     /// <summary>The text of this link inside <see cref="ChatLineDto.Text"/> ("[이름]"): the window turns it into the clickable part.</summary>
     public string Token { get; set; } = "";
+
+    /// <summary>A shared position, not an item (ItemId is 0): clicking it opens the game's map at that position.</summary>
+    public bool Position { get; set; }
 }
 
 public sealed class FrameButtonDto
@@ -482,6 +641,9 @@ public sealed class FrameButtonDto
 
 public sealed class SettingDto
 {
+    /// <summary>How deep the setting hangs under the toggles it depends on (0: it depends on none; 1: on one toggle; 2: on a toggle that depends on another): the settings window sets it in by that many steps and draws a line down its left side for each step.</summary>
+    public int Level { get; set; }
+
     public string Key { get; set; } = "";
 
     public string Label { get; set; } = "";
@@ -515,6 +677,18 @@ public sealed class SettingDto
 
     /// <summary>A grey line under the setting (for the translation model: the graphics memory it wants).</summary>
     public string Hint { get; set; } = "";
+
+    /// <summary>The colour of <see cref="Hint"/> ("#RRGGBB"; empty = the usual grey): a live status line (for example "등록됨" in green).</summary>
+    public string HintColor { get; set; } = "";
+
+    /// <summary>For a secret (kind "secret", its value already masked): the row has a "등록" button (a press of the setting).</summary>
+    public bool CanRegister { get; set; }
+
+    /// <summary>How each of <see cref="Choices"/> reads in the list, in the same order (empty: the choices themselves). The value sent back is always the choice.</summary>
+    public List<string> ChoiceLabels { get; set; } = [];
+
+    /// <summary>For a button: its label (empty = "실행").</summary>
+    public string ButtonText { get; set; } = "";
 }
 
 public sealed class CommandDto

@@ -22,6 +22,7 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
     private readonly IngameService _service;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 };
     private PromptWindow? _prompt;
+    private SecretWindow? _secret;
     private PluginHost _host = new();
     private DateTime _idleSince = DateTime.UtcNow;
 
@@ -39,6 +40,7 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
         };
         _ = _owner.Handle; // a window handle for BeginInvoke; never shown, so it cannot appear in Alt+Tab
         _host.LoadDirectory(home, ModLayout.PluginsDirectory(home));
+        _host.ReadNames(ModLayout.DisabledDirectory(home)); // the system window lists the plugins that are off by their names too
 
         StarOverlay.Core.Capture.CaptureSetup.StartHelper();
         _capture = new GameCapture(home, [new PipePacketSource(PipePacketSource.DefaultPipeName(install))]);
@@ -52,6 +54,7 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
         _service.TablesWritten += () => Task.Run(_capture.OnTablesWritten);
         _service.Start();
 
+        CloudTranslator.Listen(); // the "등록" buttons of the API keys and the ChatGPT sign-in are answered here
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
         UpdateCheck.Start(); // once per game start: the service lives as long as the game does
@@ -100,6 +103,15 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
             }
 
             _prompt.BringToTop();
+        });
+
+    // a secret (the Claude API key) is typed in a small window of the service, never in the game
+    public void OpenSecret(PluginSetting setting) =>
+        _owner.BeginInvoke(() =>
+        {
+            if (_secret is not null && !_secret.IsDisposed && !_secret.For(setting)) _secret.Close(); // another key: its own window
+            if (_secret is null || _secret.IsDisposed) _secret = new SecretWindow(_owner, setting);
+            _secret.BringToTop();
         });
 
     public void CopyText(string text) =>

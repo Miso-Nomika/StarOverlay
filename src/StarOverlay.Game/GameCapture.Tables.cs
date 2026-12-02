@@ -149,11 +149,11 @@ public sealed partial class GameCapture
     const int SurveyTargetType = 27;
 
     /// <summary>
-    /// The dungeon goals that read "... 조사를 완료하고 보스전 시작하기" (target type 27): the one that ends a trash section. Other goals of a dungeon
-    /// (kill this monster, collect that, reach the end) are not section clears.
+    /// The dungeon goals of target type 27 ("... 조사를 완료하세요", "N pt를 획득하고 보스전 시작하기", "... 최종 시련 시작하기"): the one that ends a
+    /// trash section. Other goals of a dungeon (kill this monster, collect that, reach the end) are not section clears.
     /// </summary>
     internal static HashSet<int> ReadSurveyTargets(string path) =>
-        ReadTargets(path, (kind, words) => kind == SurveyTargetType && words.Contains("조사", StringComparison.Ordinal));
+        ReadTargets(path, (kind, _) => kind == SurveyTargetType);
 
     /// <summary>The goal "모든 적 처치하기" of a Stimen Vault floor: when it is done, the floor was cleared (when the vault ends without it, time ran out).</summary>
     internal static HashSet<int> ReadKillAllTargets(string path) =>

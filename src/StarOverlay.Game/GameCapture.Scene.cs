@@ -254,6 +254,7 @@ public sealed partial class GameCapture
         _openTargets.Clear();
         _targetNums.Clear();
         _sectionCleared = false;
+        _progressState = null;
         _vaultCleared = false;
     }
 
@@ -290,8 +291,12 @@ public sealed partial class GameCapture
         try
         {
             var data = SyncDungeonData.Parser.ParseFrom(payload).VData;
+#if DEV_TOOLS
+            DiagDungeonSync(data);
+#endif
             if (data == null) return;
             if (data.FlowInfo != null) NoteDungeon(data.FlowInfo.State);
+            if (data.DungeonVar?.DungeonVarData.FirstOrDefault(v => v.Name == ProgressStateVar) is { } progress) NoteProgressState(progress.Value, live: false);
             if (data.DungeonSceneInfo is { Difficulty: > 0 } sceneInfo) NoteDifficulty(sceneInfo.Difficulty);
             if (data.Target?.TargetData == null) return;
             foreach (var target in data.Target.TargetData)
@@ -301,6 +306,9 @@ public sealed partial class GameCapture
         {
             _lastError = ex.Message;
             Interlocked.Increment(ref _errors);
+#if DEV_TOOLS
+            DiagLine("sync EXCEPTION " + ex);
+#endif
         }
     }
 
@@ -309,11 +317,18 @@ public sealed partial class GameCapture
         try
         {
             var stream = SyncDungeonDirtyData.Parser.ParseFrom(payload).VData;
+#if DEV_TOOLS
+            if (stream == null || stream.Buffer.IsEmpty) DiagLine("dirty empty-or-null stream");
+#endif
             if (stream == null || stream.Buffer.IsEmpty) return;
             var parsed = new BPSR_ZDPSLib.Blobs.DungeonDirtyData(new BlobReader(
                 stream.Buffer.ToByteArray(),
                 stream.StreamType == EStreamType.StreamTypeDeltaDirtySafe));
+#if DEV_TOOLS
+            DiagDungeonDirty(parsed, stream.StreamType, stream.Buffer.Length);
+#endif
             if (parsed.FlowInfo?.State is { } state) NoteDungeon(state);
+            if (parsed.DungeonVar?.Data?.FirstOrDefault(v => v.Name == ProgressStateVar) is { } progress) NoteProgressState(progress.Value, live: true);
             if (parsed.Target?.TargetData == null) return;
             foreach (var target in parsed.Target.TargetData)
                 NoteTrashClear(target.Key, target.Value.TargetId ?? 0, target.Value.Nums ?? 0, target.Value.Complete ?? 0, live: true);
@@ -322,6 +337,9 @@ public sealed partial class GameCapture
         {
             _lastError = ex.Message;
             Interlocked.Increment(ref _errors);
+#if DEV_TOOLS
+            DiagLine("dirty EXCEPTION " + ex);
+#endif
         }
     }
 
@@ -353,7 +371,61 @@ public sealed partial class GameCapture
             EndEncounter(EncounterEndDelay, kind); // the dungeon end signal clears the meter three seconds later, not at the same instant
     }
 
+    const string ProgressStateVar = "ProgressState";
+
+    /// <summary>
+    /// The dungeon variable "ProgressState" going from 0 to 1 is the end of the trash section in places whose point goal ("N pt를 획득하고 보스전 시작하기") the server
+    /// does not send as a goal at all. Same rules as the goal path: recorded kinds of places, once per visit, someone has dealt damage; a snapshot that already says 1
+    /// (joined late) does nothing.
+    /// </summary>
+    internal void NoteProgressState(int value, bool live)
+    {
+        var schedule = false;
+        lock (_gate)
+        {
+            var previous = _progressState;
+            _progressState = value;
+            if (!live || previous != 0 || value != 1 || _sectionCleared) return;
+            if (!_masterScenes.Contains(_sceneId) && !_extremeHardScenes.Contains(_sceneId) && !_guildHuntScenes.Contains(_sceneId)) return;
+            if (!_fighters.Values.Any(fighter => fighter.Damage > 0)) return;
+            _sectionCleared = true;
+            schedule = true;
+        }
+
+        if (schedule)
+        {
+#if DEV_TOOLS
+            DiagLine("ProgressState 0->1 -> section-clear");
+#endif
+            LiveCombat.ScheduleEncounterEnd(TimeSpan.FromSeconds(3), EncounterEndKind.SectionClear);
+        }
+    }
+
+    /// <summary>For the tests: puts the capture in a place of the given kind with (or without) someone having dealt damage.</summary>
+    internal void ArrangeSection(int sceneId, bool extremeHard, bool damaged, IEnumerable<int> surveyTargets = null)
+    {
+        lock (_gate)
+        {
+            _sceneId = sceneId;
+            _extremeHardScenes = extremeHard ? [sceneId] : [];
+            if (surveyTargets != null) _surveyTargets = surveyTargets.ToHashSet();
+            _fighters.Clear();
+            if (damaged) _fighters[1] = new Fighter { Damage = 1000 };
+        }
+    }
+
+    internal void NoteGoal(int targetId, int nums, int complete, bool live) => NoteTrashClear(0, targetId, nums, complete, live);
+
     void NoteTrashClear(int key, int targetId, int nums, int complete, bool live)
+    {
+        var why = TrashClearStep(key, targetId, nums, complete, live);
+#if DEV_TOOLS
+        DiagTarget(key, targetId, nums, complete, live, why);
+#endif
+    }
+
+    /// <summary>Does the work of <see cref="NoteTrashClear"/>; the returned word tells why it ended there (for the development log).</summary>
+    string TrashClearStep(int key, int targetId, int nums, int complete, bool live)
     {
         if (targetId <= 0) targetId = key;
         if (targetId > 0 && complete == 1 && _killAllTargets.Contains(targetId))
@@ -368,27 +440,27 @@ public sealed partial class GameCapture
             if (cleared) LiveCombat.ReplacePendingEnd(EncounterEndKind.VaultFail, EncounterEndKind.VaultClear);
         }
 
-        if (targetId <= 0 || targetId is 3010101 or 3010102) return;
+        if (targetId <= 0 || targetId is 3010101 or 3010102) return "ignored-id";
         var schedule = false;
         lock (_gate)
         {
-            if (!_masterScenes.Contains(_sceneId) && !_extremeHardScenes.Contains(_sceneId) && !_guildHuntScenes.Contains(_sceneId)) return;
-            // only the "조사를 완료" goal ends the trash section, and only once per visit (some places hold a second goal of the same kind)
-            if (_sectionCleared || (_surveyTargets.Count > 0 && !_surveyTargets.Contains(targetId))) return;
+            if (!_masterScenes.Contains(_sceneId) && !_extremeHardScenes.Contains(_sceneId) && !_guildHuntScenes.Contains(_sceneId)) return "scene-not-recorded";
+            // only a type-27 section goal ("조사를 완료", "N pt를 획득하고 보스전 시작하기") ends the trash section, and only once per visit (some places hold a second goal of the same kind)
+            if (_sectionCleared || (_surveyTargets.Count > 0 && !_surveyTargets.Contains(targetId))) return _sectionCleared ? "already-cleared" : "not-section-goal";
             if (nums > 0)
                 _targetNums[targetId] = nums;
             else if (complete == 1 && _targetNums.TryGetValue(targetId, out var seen))
                 nums = seen;
             if (complete == 0 && nums > 0)
                 _openTargets.Add(targetId);
-            if (complete != 1 || nums <= 0) return;
-            if (_clearedTargets.Contains(targetId)) return;
+            if (complete != 1 || nums <= 0) return complete != 1 ? "not-complete" : "complete-without-nums";
+            if (_clearedTargets.Contains(targetId)) return "goal-already-seen";
             var progressed = _openTargets.Contains(targetId);
             var fought = _fighters.Values.Any(fighter => fighter.Damage > 0);
             if (!fought || (!live && !progressed))
             {
                 if (!live && !progressed) _clearedTargets.Add(targetId);
-                return;
+                return !fought ? "no-damage" : "complete-in-snapshot-not-progressed";
             }
 
             _clearedTargets.Add(targetId);
@@ -399,7 +471,10 @@ public sealed partial class GameCapture
         if (schedule)
         {
             LiveCombat.ScheduleEncounterEnd(TimeSpan.FromSeconds(3), EncounterEndKind.SectionClear);
+            return "section-clear";
         }
+
+        return "none";
     }
 
     SceneStep ReadScene(AttrCollection attrs)

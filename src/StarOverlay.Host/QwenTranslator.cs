@@ -189,9 +189,9 @@ internal static class QwenTranslator
         return await response.Content.ReadAsStringAsync();
     }
 
-    private static object[] Messages(string text, string prompt) => string.IsNullOrWhiteSpace(prompt)
-        ? [new { role = "user", content = text }]
-        : [new { role = "system", content = prompt }, new { role = "user", content = text }];
+    // the line inside <chat> markers, the user's prompt followed by the fixed "translate only, in Korean" instruction (the same for every translator)
+    private static object[] Messages(string text, string prompt) =>
+        [new { role = "system", content = TranslationText.SystemPrompt(prompt) }, new { role = "user", content = TranslationText.Wrap(text) }];
 
     private static string Clean(string json, string source)
     {

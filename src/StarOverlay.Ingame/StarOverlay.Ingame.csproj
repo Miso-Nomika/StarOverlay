@@ -38,6 +38,8 @@
     <Reference Include="Panda.Script"><HintPath>$(GameRefs)\interop\Panda.Script.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="ZResources"><HintPath>$(GameRefs)\interop\ZResources.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="ZLuaFramework"><HintPath>$(GameRefs)\interop\ZLuaFramework.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="ZUtil"><HintPath>$(GameRefs)\interop\ZUtil.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Panda.ZRpcGen"><HintPath>$(GameRefs)\interop\Panda.ZRpcGen.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
   <ItemGroup>

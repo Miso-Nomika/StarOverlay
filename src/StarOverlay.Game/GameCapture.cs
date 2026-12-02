@@ -27,6 +27,7 @@ public sealed partial class GameCapture : IDisposable
     readonly HashSet<int> _clearedTargets = [];
     readonly HashSet<int> _openTargets = [];
     bool _sectionCleared;
+    int? _progressState; // the last "ProgressState" of the dungeon variables seen in this visit (null: not seen yet)
     bool _vaultCleared;
     readonly Dictionary<int, int> _targetNums = [];
     int _combatArm;
@@ -98,6 +99,9 @@ public sealed partial class GameCapture : IDisposable
             cap.RegisterProxyReturnHandler((uint)EProxyServiceId.ChitChat, (uint)ChatCall.GetChipChatRecords, OnChatHistoryReturn);
             cap.RegisterProxyReturnHandler((uint)EProxyServiceId.ChitChat, (uint)ChatCall.GetWorldChatChannelId, OnWorldChannelGet);
             cap.RegisterProxyReturnHandler((uint)EProxyServiceId.ChitChat, (uint)ChatCall.SetWorldChatChannelId, OnWorldChannelSet);
+#if DEV_TOOLS
+            RegisterPacketDebug(cap);
+#endif
             LoadImagineCatalog();
             OpenSpecStore();
             StartSource(cap);

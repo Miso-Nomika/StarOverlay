@@ -61,10 +61,10 @@ public partial class ShellViewModel
     {
         var row = Library.FirstOrDefault(plugin => plugin.Id == id);
         if (row is null) return;
-        if (row.Presence == PluginPresence.LibraryOnly)
-            ApplyLibraryPlugin(id);
+        if (row.Presence == PluginPresence.Active)
+            DeactivatePlugin(id);
         else
-            TogglePlugin(id);
+            ApplyLibraryPlugin(id);
     }
 
     private void ApplyLibraryPlugin(string id)
@@ -83,20 +83,20 @@ public partial class ShellViewModel
         }
 
         var installed = Directory.Exists(SelectedClient.InstallPath)
-            ? PluginFolders.List(ModHomeOf(SelectedClient.InstallPath)).FirstOrDefault(plugin => plugin.Id == id)
+            ? PluginFolders.ListAll(ModHomeOf(SelectedClient.InstallPath)).FirstOrDefault(plugin => plugin.Id == id)
             : null;
-        if (installed is { Enabled: true })
+        if (installed is { Active: true })
         {
-            Status = $"{id} 플러그인은 이미 적용되어 있습니다.";
+            Status = $"{id} 플러그인은 이미 활성화되어 있습니다.";
             RefreshLibrary();
             return;
         }
 
-        if (installed is { Enabled: false })
+        if (installed is { Active: false })
         {
-            if (!PluginFolders.TrySetEnabled(ModHomeOf(SelectedClient.InstallPath), id, enabled: true, out var enableError))
+            if (!PluginFolders.TrySetActive(ModHomeOf(SelectedClient.InstallPath), id, active: true, out var activateError))
             {
-                Status = ImportMessage(enableError);
+                Status = ImportMessage(activateError);
                 return;
             }
         }
@@ -107,7 +107,7 @@ public partial class ShellViewModel
         }
 
         RefreshClient();
-        Status = $"{id} 플러그인을 적용했습니다. 게임을 다시 켜면 반영됩니다.";
+        Status = $"{id} 플러그인을 활성화했습니다. 게임을 다시 켜면 반영됩니다.";
     }
 
     public void IncludeBundledPlugins(string bundledDirectory)
@@ -123,20 +123,18 @@ public partial class ShellViewModel
         RefreshLibrary();
     }
 
-    private void TogglePlugin(string id)
+    /// <summary>Deactivates: the plugin is no longer loaded and no longer listed in the game (it uses no memory); the library keeps it and a click activates it again.</summary>
+    private void DeactivatePlugin(string id)
     {
         if (SelectedClient is null) return;
-        var row = Plugins.FirstOrDefault(plugin => plugin.Id == id);
-        if (row is null) return;
-        var enable = !row.Enabled;
-        if (!PluginFolders.TrySetEnabled(ModHomeOf(SelectedClient.InstallPath), id, enable, out var error))
+        if (!PluginFolders.TrySetActive(ModHomeOf(SelectedClient.InstallPath), id, active: false, out var error))
         {
             Status = ImportMessage(error);
             return;
         }
 
         RefreshClient();
-        Status = enable ? $"{id} 플러그인을 켰습니다. 게임을 다시 켜면 반영됩니다." : $"{id} 플러그인을 껐습니다.";
+        Status = $"{id} 플러그인을 비활성화했습니다. 게임을 다시 켜면 시스템 창 목록에서도 빠집니다.";
     }
 
     private void RefreshClient()
@@ -155,8 +153,8 @@ public partial class ShellViewModel
         var game = SelectedClient.InstallPath;
         if (Directory.Exists(game))
         {
-            foreach (var plugin in PluginFolders.List(ModHomeOf(game)))
-                Plugins.Add(new PluginRowViewModel(plugin, TogglePlugin));
+            foreach (var plugin in PluginFolders.ListAll(ModHomeOf(game)))
+                Plugins.Add(new PluginRowViewModel(plugin, ActOnPlugin));
         }
 
         OnPropertyChanged(nameof(HasPlugins));
@@ -167,7 +165,7 @@ public partial class ShellViewModel
     }
     private void RefreshLibrary()
     {
-        var installed = Plugins.ToDictionary(plugin => plugin.Id, plugin => plugin.Enabled, StringComparer.OrdinalIgnoreCase);
+        var installed = Plugins.ToDictionary(plugin => plugin.Id, plugin => plugin.Active, StringComparer.OrdinalIgnoreCase);
         Library.Clear();
         foreach (var entry in PluginLibrary.List(_libraryRoot))
         {
@@ -179,8 +177,8 @@ public partial class ShellViewModel
                 version = info.Version;
             }
 
-            var presence = installed.TryGetValue(entry.Id, out var enabled)
-                ? enabled ? PluginPresence.Enabled : PluginPresence.Disabled
+            var presence = installed.TryGetValue(entry.Id, out var active)
+                ? active ? PluginPresence.Active : PluginPresence.Inactive
                 : PluginPresence.LibraryOnly;
             Library.Add(new LibraryRowViewModel(entry.Id, name, version, presence, SelectedClient is not null, ActOnPlugin));
         }
@@ -188,7 +186,7 @@ public partial class ShellViewModel
         foreach (var plugin in Plugins)
         {
             if (Library.Any(row => string.Equals(row.Id, plugin.Id, StringComparison.OrdinalIgnoreCase))) continue;
-            var presence = plugin.Enabled ? PluginPresence.Enabled : PluginPresence.Disabled;
+            var presence = plugin.Active ? PluginPresence.Active : PluginPresence.Inactive;
             Library.Add(new LibraryRowViewModel(plugin.Id, plugin.Id, "", presence, SelectedClient is not null, ActOnPlugin));
         }
 

@@ -91,6 +91,7 @@ static class GameImages
 
     static void Request(string key, string address, bool raw = false)
     {
+        if (!GameLua.Ready) return; // the game is still starting: asked again at the next draw
         try
         {
             var host = new GameObject("StarOverlayImage");

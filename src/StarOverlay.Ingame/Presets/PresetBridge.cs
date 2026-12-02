@@ -10,8 +10,8 @@ namespace StarOverlay.Ingame.Presets;
 /// The agent's part of the plugin "빠른 프리셋". While the plugin is on it reads the game's presets with the game's own Lua (the "심상" = the season ability
 /// sets of season_talent_scheme_vm, the "캐릭터" = the character plans of weapon_vm) only when it has to (the plugin was switched on, the refresh button was
 /// pressed, a switch was made), sends the list to the service when it changed, and
-/// switches to the preset the player pressed by calling the game's own switch function, the way the game's preset screens do (refused while the game has
-/// changes that are not saved, like those screens). While the plugin is off it does nothing at all.
+/// switches to a preset (the game operation "preset.apply", GameCommands) by calling the game's own switch function, the way the game's preset screens do (refused while the game has
+/// changes that are not saved, like those screens). While the plugin is off it reads nothing; a switch asked for by another plugin is still made.
 /// </summary>
 static class PresetBridge
 {
@@ -33,7 +33,7 @@ static class PresetBridge
     static float _verifyAt;
     static Dictionary<string, string> _states = new();
 
-    /// <summary>The service says whether the plugin is on and what the player asked for ("kind:id" or "refresh"; <c>Serial</c> counts the requests).</summary>
+    /// <summary>The service says whether the plugin is on and whether a refresh was asked for ("refresh"; <c>Serial</c> counts the requests).</summary>
     public static void Apply(PresetDto dto, PipeLink link)
     {
         _link = link;
@@ -64,7 +64,6 @@ static class PresetBridge
             _needRead = true;
             _nextRead = 0f;
         }
-        else if (dto.Request.Length > 0) Switch(dto.Request);
     }
 
     /// <summary>
@@ -133,12 +132,17 @@ static class PresetBridge
         return whole;
     }
 
-    static void Switch(string key)
+    /// <summary>
+    /// The game operation "preset.apply": switches to the preset "kind:id". The answer is ok (handed to the game), changed (the game has changes that are not saved)
+    /// or failed. While the plugin is on, the window learns of a refusal (and of a switch the game did not make in time) as before.
+    /// </summary>
+    internal static string Switch(string key)
     {
+        key ??= "";
         var colon = key.IndexOf(':');
-        if (colon <= 0 || !int.TryParse(key[(colon + 1)..], out var id)) return;
+        if (colon <= 0 || !int.TryParse(key[(colon + 1)..], out var id)) return "failed";
         var kind = key[..colon];
-        if (kind is not ("mind" or "char")) return;
+        if (kind is not ("mind" or "char")) return "failed";
         string answer;
         try
         {
@@ -149,14 +153,16 @@ static class PresetBridge
             answer = "failed";
         }
 
+        if (answer != "ok") answer = answer == "changed" ? "changed" : "failed";
+        if (!_active) return answer;
         if (answer == "ok")
         {
             _verifyKey = key;
             _verifyAt = Time.realtimeSinceStartup + VerifyAfter;
-            return;
         }
+        else Fail(key, answer);
 
-        Fail(key, answer == "changed" ? "changed" : "failed");
+        return answer;
     }
 
     static void Fail(string key, string why) =>

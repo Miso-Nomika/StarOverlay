@@ -19,6 +19,14 @@ internal sealed partial class SettingsView
     const float Header = 30f;
     const float Pad = 8f;
     const float RowHeight = 30f;
+    const float GroupHeight = 28f;
+    const float GroupInset = 12f; // the settings of a group are set in by this much, with a line down their left side
+    const float GroupGap = 8f;    // the empty space above a group's heading (not above the first one)
+    const float SubHeight = 24f;  // the heading of a group inside a group (a setting that depends on a toggle) is smaller
+    const float SubGap = 6f;
+    const float LevelStep = 16f;  // each step of depth (a toggle's settings, the settings of one of those) sets a row in by this much, with a line down the left for each step
+    static readonly Color GroupAccent = new(0.4f, 0.7f, 1f, 1f);
+    static readonly Color GroupBar = new(0.3f, 0.55f, 0.9f, 0.24f);
 
     static readonly Color Panel = new(0.07f, 0.08f, 0.1f, 0.94f);
     static readonly Color Bar = new(0.12f, 0.14f, 0.18f, 1f);
@@ -49,11 +57,14 @@ internal sealed partial class SettingsView
     RecordDto _record;
     string _selectedPlayer = "";
     string _detail = "damage";
-    int _rScroll;
-    int _pScroll;
-    int _sScroll;
-    int _bScroll;
-    int _scroll;
+    double _rScroll; // the lists of the records are scrolled by pixels too (each draws its rows in a clipped box)
+    double _pScroll;
+    double _sScroll;
+    double _bScroll;
+    double _scroll; // the settings list is scrolled by pixels: a row at the edge is cut by the body mask instead of waiting until it fits
+    const double WheelPixels = 60;
+    double _settingsMax;   // how far the settings list can be scrolled, as of the last time it was drawn
+    Transform _settingsContent; // where the rows of the settings list are (the open choice list is drawn there too)
 
     public bool Dead;
 
@@ -68,10 +79,10 @@ internal sealed partial class SettingsView
         UiKit.Scroll(_panel, steps =>
         {
             if (_dto == null || _tab != "settings") return;
-            var next = Math.Clamp(_scroll + steps, 0, MaxSettingsScroll(_dto));
+            var next = Math.Clamp(_scroll + steps * WheelPixels, 0, _settingsMax);
             if (next == _scroll) return;
             _scroll = next;
-            Dirty();
+            if (!FastScroll("settings", next)) Redraw();
         });
         _probe = UiKit.Text("Probe", _window.transform, 14, new Color(0f, 0f, 0f, 0f), TextAlignmentOptions.TopLeft);
         _probe.enableWordWrapping = true;
@@ -136,8 +147,20 @@ internal sealed partial class SettingsView
         BuildHeaderButtons(dto);
 
         var signature = Signature(dto, layout);
-        if (signature == _signature) return;
+        if (signature == _signature)
+        {
+            // only the candidates changed: the rest of the editor stays, just that list is drawn again
+            if (_tab == "editor" && _pickKey.Length == 0 && _candidatesDrawn && CandidatesSignature(dto) is var candidates && candidates != _candidatesSignature)
+            {
+                _candidatesSignature = candidates;
+                RedrawCandidates(dto);
+            }
+
+            return;
+        }
+
         _signature = signature;
+        _candidatesSignature = _tab == "editor" ? CandidatesSignature(dto) : "";
         Rebuild(dto, layout);
     }
 
@@ -165,7 +188,7 @@ internal sealed partial class SettingsView
     {
         _heads = heads ?? new List<RecordHeadDto>();
         _checked.IntersectWith(_heads.Select(h => h.Id));
-        _rScroll = Math.Clamp(_rScroll, 0, Math.Max(0, _heads.Count - 1));
+        _rScroll = Math.Max(0, _rScroll); // clamped to the length of the list when it is drawn
         Dirty();
     }
 
@@ -180,7 +203,7 @@ internal sealed partial class SettingsView
     string Signature(WindowDto dto, LayoutDto layout)
     {
         var sb = new StringBuilder();
-        sb.Append(GameImages.Version).Append('|').Append(_tab).Append('|').Append(Math.Round(layout.W, 3)).Append('|').Append(Math.Round(layout.H, 3)).Append('|').Append(_scroll).Append('|');
+        sb.Append(GameImages.Version).Append('|').Append(_tab).Append('|').Append(Math.Round(layout.W, 3)).Append('|').Append(Math.Round(layout.H, 3)).Append('|'); // no scroll offsets in it: scrolling moves the rows already there, or redraws by force
         if (_tab == "settings")
         {
             foreach (var s in dto.Settings) sb.Append(s.Key).Append('=').Append(s.Value).Append(';');
@@ -193,7 +216,7 @@ internal sealed partial class SettingsView
         {
             foreach (var h in _heads) sb.Append(h.Id).Append(',');
             sb.Append('#').Append(string.Join(",", _checked.OrderBy(id => id))).Append('#');
-            sb.Append('|').Append(_rScroll).Append('|').Append(_record?.Id).Append('|').Append(_selectedPlayer).Append('|').Append(_detail).Append('|').Append(_pScroll).Append(',').Append(_sScroll).Append(',').Append(_bScroll);
+            sb.Append('|').Append(_record?.Id).Append('|').Append(_selectedPlayer).Append('|').Append(_detail);
         }
 
         return sb.ToString();
@@ -211,6 +234,18 @@ internal sealed partial class SettingsView
 
     // ---- header: tabs and close
 
+    const double TabWidth = 60;   // one tab of the header ("설정", "편집", "기록")
+    const double CloseWidth = 56;
+    static readonly Color TabStrip = new(0.05f, 0.06f, 0.08f, 1f);           // the dark strip the tabs sit in
+    static readonly Color TabCurrent = new(0.3f, 0.55f, 0.9f, 1f);           // the tab that is shown: the accent colour of the group headings, with a bright line under it
+    static readonly Color TabOther = new(0.16f, 0.2f, 0.28f, 1f);            // a tab that can be pressed
+    readonly List<bool> _isTab = new();
+    GameObject _tabStrip;
+
+    /// <summary>
+    /// The header of every settings window: when a plugin has more than one view (the settings, and the editor and / or the records), all of them are tabs side by side in a dark strip, the one shown
+    /// lit in the accent colour with bold letters and a bright line under it, the others plain buttons to press; then "닫기". A window with only its settings shows only "닫기".
+    /// </summary>
     void BuildHeaderButtons(WindowDto dto)
     {
         var signature = dto.HasRecords + "|" + _tab + "|" + (EditorOf(dto) != null);
@@ -218,29 +253,73 @@ internal sealed partial class SettingsView
         _headerSignature = signature;
         foreach (var button in _buttons) UnityEngine.Object.Destroy(button);
         _buttons.Clear();
-        // a plugin with records shows the other tab as a button ("기록" in the settings, "설정" in the records); the rest only close
-        if (_tab != "settings") AddHeader("설정", Button, () => SwitchTab("settings"));
-        if (EditorOf(dto) != null && _tab != "editor") AddHeader("편집", Button, () => SwitchTab("editor"));
-        if (dto.HasRecords && _tab != "records") AddHeader("기록", Button, () => SwitchTab("records"));
+        _isTab.Clear();
+        if (_tabStrip != null) UnityEngine.Object.Destroy(_tabStrip);
+        _tabStrip = null;
+        var tabs = new List<(string Caption, string Tab)> { ("설정", "settings") };
+        if (EditorOf(dto) != null) tabs.Add(("편집", "editor"));
+        if (dto.HasRecords) tabs.Add(("기록", "records"));
+        if (tabs.Count > 1)
+        {
+            _tabStrip = UiKit.Box("TabStrip", _header.transform, TabStrip).gameObject;
+            foreach (var (caption, tab) in tabs) AddTab(caption, tab);
+        }
+
         AddHeader("닫기", ButtonWarn, () => _root.CloseSettings(_plugin));
         PlaceHeaderButtons(LayoutMath.ToReferencePixels(dto.SettingsLayout).W);
+    }
+
+    void AddTab(string caption, string tab)
+    {
+        var current = _tab == tab;
+        var label = UiKit.Button("Tab_" + tab, _header.transform, current ? "<b>" + caption + "</b>" : caption, current ? TabCurrent : TabOther, () => SwitchTab(tab));
+        label.color = current ? Color.white : new Color(0.82f, 0.87f, 0.94f, 1f);
+        var box = label.transform.parent.gameObject;
+        if (current)
+        {
+            var line = UiKit.Box("TabLine", box.transform, new Color(0.75f, 0.88f, 1f, 1f));
+            var rt = UiKit.Rt(line.gameObject);
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = new Vector2(1f, 0f);
+            rt.offsetMin = new Vector2(4f, 1f);
+            rt.offsetMax = new Vector2(-4f, 3f);
+        }
+
+        _buttons.Add(box);
+        _isTab.Add(true);
     }
 
     void AddHeader(string caption, Color color, Action click)
     {
         var label = UiKit.Button("Hdr_" + caption, _header.transform, caption, color, click);
         _buttons.Add(label.transform.parent.gameObject);
+        _isTab.Add(false);
     }
 
     void PlaceHeaderButtons(double width)
     {
         var x = width - 4;
+        double tabsLeft = -1, tabsRight = -1;
         for (var i = _buttons.Count - 1; i >= 0; i--)
         {
-            var w = 56;
+            var tab = i < _isTab.Count && _isTab[i];
+            var w = tab ? TabWidth : CloseWidth;
+            if (tab && tabsRight < 0)
+            {
+                x -= 6; // a gap between the tabs and "닫기"
+                tabsRight = x;
+            }
+
             x -= w;
-            UiKit.Place(_buttons[i], x, 3, w, Header - 6);
-            x -= 3;
+            UiKit.Place(_buttons[i], x, 4, w, Header - 8);
+            if (tab) tabsLeft = x;
+            x -= tab ? 2 : 3;
+        }
+
+        if (_tabStrip != null && tabsLeft >= 0)
+        {
+            UiKit.Place(_tabStrip, tabsLeft - 2, 2, tabsRight - tabsLeft + 4, Header - 4); // the tabs sit in it with a small margin (made before them, so it lies under them)
+            x = tabsLeft - 2 - 3;
         }
 
         UiKit.Place(_title.gameObject, 8, 0, Math.Max(10, x - 8), Header);
@@ -280,58 +359,160 @@ internal sealed partial class SettingsView
 
     double _listW, _listH; // size of the settings list when it was last drawn
 
-    /// <summary>The height of one row of the settings list (a long text gets as many lines as it has, up to what the window can show).</summary>
-    double SettingHeight(SettingDto setting, double bw, double bh) =>
-        setting.Multiline ? Math.Min(TextHeight(setting.Value, bw) + 64, Math.Max(RowHeight, bh)) : setting.Kind == "tool" || setting.Hint.Length > 0 ? RowHeight + 22 : RowHeight;
+    /// <summary>The empty space above a group's heading: more for a main group than for one inside a group.</summary>
+    static double GapAbove(SettingDto setting) => setting.Kind != "group" ? 0 : setting.Level > 0 ? SubGap : GroupGap;
 
     /// <summary>
-    /// How far the list can be scrolled: the first row from which everything below still fits in the window. When all rows fit there is
-    /// nothing to scroll (the wheel must not push the list up and leave empty space under it).
+    /// The height of one row of the settings list, from the heights of the texts in it when wrapped to <paramref name="width"/> (the width the row is really drawn in, set in
+    /// by its level): the name line, then the bands under it, one after the other, so that no text lies over another. A long text gets as many lines as it has, up to what the window can show.
     /// </summary>
-    int MaxSettingsScroll(WindowDto dto) =>
-        ListScroll.Max(dto.Settings.Select(setting => SettingHeight(setting, _listW, _listH)).ToList(), 4, _listH);
+    double SettingHeight(SettingDto setting, double width, double bh)
+    {
+        if (setting.Kind == "group") return setting.Level > 0 ? SubHeight : GroupHeight;
+        var hint = setting.Hint.Length > 0 && setting.Kind != "secret" ? HintHeight(setting, width) : 0; // a secret's line is its status, beside the buttons
+        if (setting.Multiline)
+        {
+            var top = HintTop + (hint > 0 ? hint : 2); // the name, the grey line, then the text
+            return Math.Min(top + TextHeight(setting.Value, width) + MultilineFoot, Math.Max(top + 20 + MultilineFoot, bh));
+        }
+
+        if (setting.Kind == "tool") return HintTop + ToolValueHeight(setting, width) + hint + 2; // the name, the state line, the grey line
+        if (setting.Kind == "secret") return RowHeight + 22;
+        return hint > 0 ? RowHeight + hint : RowHeight;
+    }
+
+    const double HintTop = 28;       // the line(s) under the name start here
+    const double MultilineFoot = 34; // the room under a long text for its button
+
+    /// <summary>The height of the state line of the translation tool: one line, or as many as a long state wraps to.</summary>
+    double ToolValueHeight(SettingDto setting, double width) => Math.Max(22, TextHeight(setting.Value, width, 13));
+
+    /// <summary>The width a setting's row is drawn in at most: the list's width without the strip of its bar, set in by the level of the row and the group it is in.</summary>
+    static double RowWidthFor(double listWidth, double inset) => Math.Max(80, listWidth - 8 - inset);
+
+    /// <summary>Where every row of the list is (its height, the space above it, how far it is set in); the heights are those of the width each row is drawn in.</summary>
+    List<(double H, double Gap, double Inset, bool InGroup)> RowSlots(WindowDto dto, double width, double bh)
+    {
+        var slots = new List<(double, double, double, bool)>(dto.Settings.Count);
+        var inGroup = false;
+        for (var i = 0; i < dto.Settings.Count; i++)
+        {
+            var setting = dto.Settings[i];
+            var isGroup = setting.Kind == "group";
+            if (isGroup && setting.Level == 0) inGroup = true;
+            var inset = isGroup ? (setting.Level == 0 ? 0f : GroupInset + (setting.Level - 1) * LevelStep) : (inGroup ? GroupInset : 0f) + setting.Level * LevelStep;
+            slots.Add((SettingHeight(setting, RowWidthFor(width, inset), bh), i > 0 ? GapAbove(setting) : 0, inset, inGroup));
+        }
+
+        return slots;
+    }
+
+    /// <summary>The height of the grey line(s) under a setting: one line, or as many as a long description wraps to.</summary>
+    double HintHeight(SettingDto setting, double width) => Math.Max(22, TextHeight(setting.Hint, width, 12) + 4);
 
     void BuildSettings(WindowDto dto, double bw, double bh)
     {
         _listW = bw;
         _listH = bh;
-        _scroll = Math.Min(_scroll, MaxSettingsScroll(dto)); // a window that grew may have room for everything now
-        var rowW = MaxSettingsScroll(dto) > 0 ? bw - 8 : bw; // a list that scrolls keeps a strip free for its bar
-        double y = 0;
-        var skip = _scroll;
-        var shown = 0;
-        foreach (var setting in dto.Settings)
+        var slots = RowSlots(dto, bw, bh); // the heights of the rows, from their texts wrapped to the width each is drawn in
+        var total = dto.Settings.Count == 0 ? 0 : slots.Sum(slot => slot.H + slot.Gap) + 4 * (dto.Settings.Count - 1);
+        var maxScroll = Math.Max(0, total - bh);
+        _settingsMax = maxScroll;
+        _scroll = Math.Clamp(_scroll, 0, maxScroll); // a window that grew may have room for everything now
+        var rowW = maxScroll > 0 ? bw - 8 : bw; // a list that scrolls keeps a strip free for its bar
+        var window = OpenList("settings", _body.transform, 0, bw, _scroll, bh, total);
+        window.Arrows = true;
+        var parent = window.Content.transform;
+        _settingsContent = parent;
+        var pos = 0.0; // the top of the row in the whole list
+        for (var i = 0; i < dto.Settings.Count; i++)
         {
-            // a long text (the translation prompt) gets as many lines as it has, up to what the window can show
-            var h = SettingHeight(setting, bw, bh);
-            if (skip > 0)
+            var setting = dto.Settings[i];
+            var (h, gap, inset, inGroup) = slots[i]; // inGroup: a main heading came before, the rows are set in with a line at their left
+            var isGroup = setting.Kind == "group";
+            var end = pos + gap + h + 4;
+            if (end <= window.From)
             {
-                skip--;
+                pos = end; // above the rows that are drawn (the state of the group above went on)
                 continue;
             }
 
-            if (y + h > bh) break;
-            SettingRow(setting, y, rowW, h);
-            y += h + 4;
-            shown++;
+            if (pos + gap >= window.To) break; // below them
+            var y = pos - window.From; // in the container
+            // a line down the left for the group and for every step of depth, over the gap above too so that it does not break (a heading of the main level has none)
+            if (inGroup && !(isGroup && setting.Level == 0))
+            {
+                var lines = isGroup ? setting.Level : setting.Level + 1; // a heading is drawn inside its parent's lines, a row inside its own too
+                for (var l = 0; l < lines; l++)
+                {
+                    var line = UiKit.Box("GroupLine_" + setting.Key + "_" + l, parent, new Color(GroupAccent.r, GroupAccent.g, GroupAccent.b, l == 0 ? 0.45f : 0.3f));
+                    UiKit.Place(line.gameObject, 4 + l * LevelStep, y, 2, gap + h + 4);
+                }
+            }
+
+            y += gap;
+            if (isGroup)
+            {
+                var headIn = setting.Level == 0 ? 0f : GroupInset + (setting.Level - 1) * LevelStep;
+                GroupHeader(parent, setting, y, rowW - headIn, h, headIn);
+            }
+            else
+            {
+                var hasChildren = i + 1 < dto.Settings.Count && dto.Settings[i + 1].Level > setting.Level; // the next row hangs under this one: its name is bold
+                SettingRow(parent, setting, y, rowW - inset, h, inset, hasChildren);
+            }
+
+            pos = end;
         }
 
         DrawComboList();
-        ScrollBar(_body.transform, bw, 0, bh, dto.Settings.Count, shown, _scroll);
+        window.Sync = ScrollBar(_body.transform, bw, 0, bh, (int)Math.Ceiling(total), (int)bh, (int)_scroll);
         if (dto.Settings.Count == 0)
             Text(_body.transform, "이 플러그인에는 설정이 없습니다.", 0, 0, bw, 24, 15, new Color(0.62f, 0.68f, 0.76f, 1f));
-        if (_scroll > 0) Small("▲", bw - 30, 0, () => { _scroll = Math.Max(0, _scroll - 1); Dirty(); });
-        if (_scroll + shown < dto.Settings.Count) Small("▼", bw - 30, bh - 26, () => { _scroll++; Dirty(); });
+        if (_scroll > 0) Small("▲", bw - 30, 0, () => { _scroll = Math.Max(0, _scroll - WheelPixels); Dirty(); });
+        if (_scroll < maxScroll) Small("▼", bw - 30, bh - 26, () => { _scroll = Math.Min(maxScroll, _scroll + WheelPixels); Dirty(); });
     }
 
-    void SettingRow(SettingDto setting, double y, double bw, double h)
+    /// <summary>
+    /// The heading of a group: a bar with an accent stripe at its left and the title in the accent colour. The heading of a group inside a group (level 1 and more) is smaller and
+    /// paler, set in by its level, so that it reads as a part of the group above it.
+    /// </summary>
+    void GroupHeader(Transform parent, SettingDto setting, double y, double bw, double h, double x)
     {
-        var back = UiKit.Box("Row_" + setting.Key, _body.transform, Row);
-        UiKit.Place(back.gameObject, 0, y, bw, h);
-        Text(back.transform, setting.Label, 8, 0, bw * 0.46, 30, 15, Color.white);
+        var sub = setting.Level > 0;
+        var back = UiKit.Box("Group_" + setting.Key, parent, sub ? new Color(GroupBar.r, GroupBar.g, GroupBar.b, 0.1f) : GroupBar);
+        UiKit.Place(back.gameObject, x, y, bw, h);
+        var stripe = UiKit.Box("Stripe", back.transform, sub ? new Color(GroupAccent.r, GroupAccent.g, GroupAccent.b, 0.7f) : GroupAccent);
+        UiKit.Place(stripe.gameObject, 0, 0, sub ? 2 : 4, h);
+        Text(back.transform, "<b>" + setting.Label + "</b>", sub ? 10 : 14, 0, bw - 20, h, sub ? 14 : 15, sub ? new Color(0.78f, 0.88f, 0.97f, 1f) : new Color(0.82f, 0.93f, 1f, 1f));
+    }
+
+    void SettingRow(Transform parent, SettingDto setting, double y, double bw, double h, double x = 0, bool bold = false)
+    {
+        var back = UiKit.Box("Row_" + setting.Key, parent, Row);
+        UiKit.Place(back.gameObject, x, y, bw, h);
+        // The name of a setting gets all the room up to its control (not just under half of the row): the control is at the right, so a long name reaches it. What still does not
+        // fit is made smaller (down to 11) before it is cut with "...".
+        var labelW = bw * 0.46;
+        if (setting.Kind == "toggle") labelW = Math.Max(labelW, bw - 102);
+        else if (setting.Kind == "button") labelW = bw - 22 - Math.Max(80, setting.ButtonText.Length * 8.5 + 24); // up to its button (a long label like "Continue with ChatGPT" takes more room)
+        else if (setting.Kind != "tool" && setting.Choices.Count == 0 && setting.Max > setting.Min) labelW = Math.Max(labelW, bw - 142); // - and + buttons and the value
+        var name = Text(back.transform, bold ? "<b>" + setting.Label + "</b>" : setting.Label, 8, 0, labelW, 30, 15, Color.white);
+        name.enableWordWrapping = false;
+        name.enableAutoSizing = true;
+        name.fontSizeMin = 11f;
+        name.fontSizeMax = 15f;
+        name.overflowMode = TextOverflowModes.Ellipsis;
         var right = bw - 8;
-        if (setting.Hint.Length > 0)
-            Text(back.transform, Esc(setting.Hint), 8, 28, bw - 16, 22, 12, new Color(0.55f, 0.6f, 0.68f, 1f)); // grey, under the control
+        var hintInk = setting.HintColor.Length == 7 && int.TryParse(setting.HintColor.AsSpan(1), System.Globalization.NumberStyles.HexNumber, null, out var hintColor) ? UiKit.Rgb(hintColor) : new Color(0.55f, 0.6f, 0.68f, 1f); // grey, or the status colour
+        // the bands under the name, one after the other: the grey line (for the translation tool the state line comes first, for a long text the text comes after it)
+        var hintY = setting.Kind == "tool" ? HintTop + ToolValueHeight(setting, bw) : HintTop;
+        if (setting.Hint.Length > 0 && setting.Kind != "secret") // a secret's line under the control is the key itself; its status goes next to the buttons
+        {
+            var hint = Text(back.transform, Esc(setting.Hint), 8, hintY, bw - 16, HintHeight(setting, bw), 12, hintInk);
+            hint.enableWordWrapping = true;
+            hint.alignment = TextAlignmentOptions.TopLeft;
+        }
         if (setting.Kind == "toggle")
         {
             var on = setting.Value == "true";
@@ -342,7 +523,9 @@ internal sealed partial class SettingsView
         {
             // the translation tool: one row for its state and both actions (download, delete the model in use)
             var live = setting.Value.StartsWith("받는 중", StringComparison.Ordinal);
-            Text(back.transform, Esc(setting.Value), 8, 28, bw - 16, 22, 13, live ? new Color(1f, 0.85f, 0.54f, 1f) : new Color(0.8f, 0.85f, 0.92f, 1f));
+            var state = Text(back.transform, Esc(setting.Value), 8, HintTop, bw - 16, ToolValueHeight(setting, bw), 13, live ? new Color(1f, 0.85f, 0.54f, 1f) : new Color(0.8f, 0.85f, 0.92f, 1f));
+            state.enableWordWrapping = true;
+            state.alignment = TextAlignmentOptions.TopLeft;
             // a model is there: the delete button; something is missing (or a download runs): the download button
             var buttonRight = right;
             if (setting.CanDelete)
@@ -358,22 +541,54 @@ internal sealed partial class SettingsView
         }
         else if (setting.Kind == "button")
         {
-            Btn(back.transform, "실행", right - 80, 3, 80, 24, Button, () =>
+            var label = setting.ButtonText.Length > 0 ? setting.ButtonText : "실행";
+            var width = Math.Max(80, label.Length * 8.5 + 24);
+            Btn(back.transform, label, right - width, 3, width, 24, Button, () =>
                 _root.Send(new CommandDto { Window = _plugin, Action = CommandAction.Press, Key = setting.Key }));
+        }
+        else if (setting.Kind == "secret")
+        {
+            // a secret (an API key): shown whole so it can be checked; it is typed in the service's small window, never in the game
+            var buttonRight = right;
+            if (setting.CanRegister)
+            {
+                var registered = setting.ButtonText == "등록해제"; // a registered key: the button forgets it
+                Btn(back.transform, setting.ButtonText.Length > 0 ? setting.ButtonText : "등록", buttonRight - 80, 3, 80, 24, registered ? ButtonWarn : Button, () =>
+                    _root.Send(new CommandDto { Window = _plugin, Action = CommandAction.Press, Key = setting.Key }));
+                buttonRight -= 80 + 8;
+            }
+
+            Btn(back.transform, "입력하기", buttonRight - 90, 3, 90, 24, Button, () =>
+                _root.Send(new CommandDto { Window = _plugin, Action = CommandAction.Prompt, Key = setting.Key }));
+            buttonRight -= 90 + 8;
+            if (setting.Hint.Length > 0) // the status (등록됨, 키 오류, ...) in its colour, left of the buttons: one line, made smaller and then cut before it reaches them
+            {
+                var status = Text(back.transform, Esc(setting.Hint), labelW, 0, Math.Max(0, buttonRight - labelW - 4), 30, 13, hintInk, TextAlignmentOptions.MidlineRight);
+                status.enableAutoSizing = true;
+                status.fontSizeMin = 9f;
+                status.fontSizeMax = 13f;
+            }
+            // the key itself, whole, on the line under: made smaller to fit the row before it is cut
+            var key = Text(back.transform, Esc(setting.Value), 8, 28, bw - 16, 22, 12, new Color(0.8f, 0.85f, 0.92f, 1f));
+            key.enableWordWrapping = false;
+            key.enableAutoSizing = true;
+            key.fontSizeMin = 7f;
+            key.fontSizeMax = 12f;
+            key.overflowMode = TextOverflowModes.Ellipsis;
         }
         else if (setting.Choices.Count > 0)
         {
             // a combo box: the box shows the current choice, a click opens the list under it (short choices read as capitals;
             // a file name, the translation model, is shown without ".gguf")
-            var choiceLabel = Short(setting.Value);
-            var choiceWidth = Math.Clamp(Math.Max(choiceLabel.Length * 8.5, setting.Choices.Select(c => Short(c).Length * 8.5).DefaultIfEmpty(0).Max()) + 40, 110, Math.Max(110, bw * 0.54 - 8));
+            var choiceLabel = Short(LabelOf(setting, setting.Value));
+            var choiceWidth = Math.Clamp(Math.Max(choiceLabel.Length * 8.5, setting.Choices.Select(c => Short(LabelOf(setting, c)).Length * 8.5).DefaultIfEmpty(0).Max()) + 40, 110, Math.Max(110, bw * 0.54 - 8));
             var open = _comboOpen == setting.Key;
             Btn(back.transform, choiceLabel + (open ? "  ▲" : "  ▼"), right - choiceWidth, 3, choiceWidth, 24, open ? ButtonOn : Button, () =>
             {
                 _comboOpen = open ? "" : setting.Key;
                 Dirty();
             });
-            if (open) _comboRow = (setting, y, right, choiceWidth);
+            if (open) _comboRow = (setting, y, right + x, choiceWidth);
         }
         else if (setting.Max > setting.Min)
         {
@@ -385,7 +600,9 @@ internal sealed partial class SettingsView
         }
         else if (setting.Multiline)
         {
-            var preview = Text(back.transform, Esc(setting.Value), 8, 30, bw - 16, Math.Max(20, h - 64), 14, new Color(0.8f, 0.85f, 0.92f, 1f));
+            // the name, the grey line, then the text in a band of its own (the height of the row left over after them and the button under the text)
+            var previewTop = HintTop + (setting.Hint.Length > 0 ? HintHeight(setting, bw) : 2);
+            var preview = Text(back.transform, Esc(setting.Value), 8, previewTop, bw - 16, Math.Max(20, h - previewTop - MultilineFoot), 14, new Color(0.8f, 0.85f, 0.92f, 1f));
             preview.enableWordWrapping = true;
             preview.overflowMode = TextOverflowModes.Ellipsis;
             preview.alignment = TextAlignmentOptions.TopLeft;
@@ -394,11 +611,21 @@ internal sealed partial class SettingsView
         }
         else
         {
-            Text(back.transform, setting.Value, bw * 0.46, 0, bw * 0.54 - 8, 30, 15, new Color(0.8f, 0.85f, 0.92f, 1f), TextAlignmentOptions.MidlineRight);
+            var value = Text(back.transform, setting.Value, labelW, 0, bw - labelW - 8, 30, 15, new Color(0.8f, 0.85f, 0.92f, 1f), TextAlignmentOptions.MidlineRight);
+            value.enableAutoSizing = true; // a long value is made smaller and then cut: it stays in its own half of the row, away from the name
+            value.fontSizeMin = 10f;
+            value.fontSizeMax = 15f;
         }
     }
 
     /// <summary>The text of a choice as shown: a file name without ".gguf", very short ones (cpu / gpu) in capitals.</summary>
+    /// <summary>How a choice reads: its label from the service when there is one (the value sent back stays the choice).</summary>
+    static string LabelOf(SettingDto setting, string choice)
+    {
+        var index = setting.Choices.IndexOf(choice);
+        return index >= 0 && index < setting.ChoiceLabels.Count && setting.ChoiceLabels[index].Length > 0 ? setting.ChoiceLabels[index] : choice;
+    }
+
     static string Short(string value) =>
         value.Length <= 4 ? value.ToUpperInvariant() : value.Replace(".gguf", "", StringComparison.OrdinalIgnoreCase);
 
@@ -408,14 +635,14 @@ internal sealed partial class SettingsView
         if (_comboOpen.Length == 0 || _comboRow is null) return;
         var (setting, y, right, width) = _comboRow.Value;
         _comboRow = null;
-        var list = UiKit.Box("ComboList", _body.transform, new Color(0.05f, 0.06f, 0.08f, 0.98f), raycast: true);
+        var list = UiKit.Box("ComboList", _settingsContent, new Color(0.05f, 0.06f, 0.08f, 0.98f), raycast: true);
         const double item = 26;
         UiKit.Place(list.gameObject, right - width, y + 28, width, setting.Choices.Count * item + 6); // lies over the hint line and the rows below
         for (var i = 0; i < setting.Choices.Count; i++)
         {
             var choice = setting.Choices[i];
             var current = choice == setting.Value;
-            Btn(list.transform, Short(choice), 3, 3 + i * item, width - 6, item - 2, current ? ButtonOn : Button, () =>
+            Btn(list.transform, Short(LabelOf(setting, choice)), 3, 3 + i * item, width - 6, item - 2, current ? ButtonOn : Button, () =>
             {
                 _comboOpen = "";
                 if (!current) _root.Send(new CommandDto { Window = _plugin, Action = CommandAction.Set, Key = setting.Key, Value = choice });
@@ -428,12 +655,12 @@ internal sealed partial class SettingsView
     readonly Dictionary<string, double> _textHeights = new();
 
     /// <summary>The height the text really needs when wrapped to the row width (measured with the same font and size it is drawn with).</summary>
-    double TextHeight(string text, double width)
+    double TextHeight(string text, double width, int size = 14)
     {
         var shown = Esc(text);
-        var key = shown.GetHashCode() + "|" + shown.Length + "|" + (int)width;
+        var key = shown.GetHashCode() + "|" + shown.Length + "|" + (int)width + "|" + size;
         if (_textHeights.TryGetValue(key, out var known)) return known;
-        _probe.fontSize = 14;
+        _probe.fontSize = size;
         var height = Math.Max(18, _probe.GetPreferredValues(shown, (float)(width - 16), 0f).y + 2);
         if (_textHeights.Count > 200) _textHeights.Clear();
         _textHeights[key] = height;
@@ -485,21 +712,27 @@ internal sealed partial class SettingsView
         if (_record != null)
             Text(_body.transform, $"{Esc(_record.Name)}  <color=#9ea9bb>{_record.Started}{(_record.EndReason.Length > 0 ? " · </color><color=" + ReasonColor(_record.EndReason) + ">" + _record.EndReason + "</color><color=#9ea9bb>" : "")} · {TimeSpan.FromSeconds(_record.Seconds):mm\\:ss}  ·  총 피해 {UnitFormat.Short(_record.TotalDamage)}</color>", 200, 0, Math.Max(40, w - 200 - infoRight - 8), 22, 13, Color.white);
 
-        var maxRecordScroll = Math.Max(0, _heads.Count - visibleRecords);
+        var recordsView = visibleRecords * listRowH;
+        var recordsContent = _heads.Count * listRowH;
+        var maxRecordScroll = Math.Max(0, recordsContent - recordsView);
         _rScroll = Math.Clamp(_rScroll, 0, maxRecordScroll);
-        var recordRegion = Region("records", 0, 22, w, visibleRecords * listRowH, listRowH, steps =>
+        var recordRegion = Region("records", 0, 22, w, recordsView, listRowH, pixels =>
         {
-            _rScroll = Math.Clamp(_rScroll + steps, 0, maxRecordScroll);
-            Redraw();
+            var next = Math.Clamp(_rScroll + pixels, 0, maxRecordScroll);
+            if (Math.Abs(next - _rScroll) < 0.5) return;
+            _rScroll = next;
+            if (!FastScroll("records", next)) Redraw();
         });
+        var recordsWindow = OpenList("records", recordRegion.transform, 0, w, _rScroll, recordsView, recordsContent);
         if (_heads.Count == 0) Text(recordRegion.transform, "저장된 기록이 없습니다.", 8, 0, w - 16, listRowH, 14, muted);
-        var rw = _heads.Count > visibleRecords ? w - 8 : w; // the bar has its own strip at the right edge: nothing is drawn under it
-        double ry = 0;
-        for (var i = _rScroll; i < Math.Min(_heads.Count, _rScroll + visibleRecords); i++)
+        var rw = maxRecordScroll > 0 ? w - 8 : w; // the bar has its own strip at the right edge: nothing is drawn under it
+        for (var i = (int)Math.Floor(recordsWindow.From / listRowH); i < _heads.Count; i++)
         {
+            var ry = i * listRowH - recordsWindow.From;
+            if (ry >= recordsWindow.To - recordsWindow.From) break; // below the rows that are drawn; a row at the edge is cut by the region
             var head = _heads[i];
             var selected = _record != null && _record.Id == head.Id;
-            var item = UiKit.Button("Rec_" + head.Id, recordRegion.transform, "", selected ? RowSelected : Row, () =>
+            var item = UiKit.Button("Rec_" + head.Id, recordsWindow.Content.transform, "", selected ? RowSelected : Row, () =>
                 _root.Send(new CommandDto { Window = _plugin, Action = CommandAction.RecordOpen, Key = head.Id }));
             var box = item.transform.parent.gameObject;
             UiKit.Place(box, 0, ry, rw, listRowH - 2);
@@ -521,12 +754,17 @@ internal sealed partial class SettingsView
                 UiKit.Place(tick.transform.parent.gameObject, rw - 32, (listRowH - 2 - 20) / 2, 24, 20);
             }
 
-            ry += listRowH;
         }
 
-        ScrollBar(recordRegion.transform, w, 0, visibleRecords * listRowH, _heads.Count, visibleRecords, _rScroll);
+        var recordsBar = ScrollBar(recordRegion.transform, w, 0, recordsView, (int)recordsContent, (int)recordsView, (int)_rScroll);
+        TextMeshProUGUI recordsNote = null;
         if (maxRecordScroll > 0)
-            Text(_body.transform, $"{_rScroll + 1}-{Math.Min(_heads.Count, _rScroll + visibleRecords)} / {_heads.Count}  (휠로 넘기기)", w - 260, 22 + visibleRecords * listRowH, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
+            recordsNote = Text(_body.transform, RangeNote(_rScroll, listRowH, recordsView, _heads.Count), w - 260, 22 + visibleRecords * listRowH, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
+        recordsWindow.Sync = position =>
+        {
+            recordsBar?.Invoke(position);
+            if (recordsNote != null) recordsNote.text = RangeNote(position, listRowH, recordsView, _heads.Count);
+        };
 
         var top = 22 + visibleRecords * listRowH + 16 + 8; // the page note sits in its own strip under the list
         if (_record == null)
@@ -537,26 +775,35 @@ internal sealed partial class SettingsView
 
         // 2. the people of the record: UID, name, job, power, cuisine, syrup, damage, dps, share (the wheel scrolls when there are many)
         var shownPlayers = Math.Clamp(_record.Players.Count, 1, 10); // ten people at most; the rest of the height goes to the skill / buff rows below
-        var maxPlayerScroll = Math.Max(0, _record.Players.Count - shownPlayers);
+        var playersView = shownPlayers * rowH;
+        var playersContent = _record.Players.Count * rowH;
+        var maxPlayerScroll = Math.Max(0, playersContent - playersView);
         _pScroll = Math.Clamp(_pScroll, 0, maxPlayerScroll);
-        var playerRegion = Region("players", 0, top, w, 20 + shownPlayers * rowH + 16, rowH, steps =>
+        var playerRegion = Region("players", 0, top, w, 20 + playersView + 16, rowH, pixels =>
         {
-            _pScroll = Math.Clamp(_pScroll + steps, 0, maxPlayerScroll);
-            Redraw();
+            var next = Math.Clamp(_pScroll + pixels, 0, maxPlayerScroll);
+            if (Math.Abs(next - _pScroll) < 0.5) return;
+            _pScroll = next;
+            if (!FastScroll("players", next)) Redraw();
         });
-        var pw = _record.Players.Count > shownPlayers ? w - 8 : w;
+        var playerBox = ListBox(playerRegion.transform, 0, 20, w, playersView); // the rows are cut at the header above and the note below
+        var playersWindow = OpenList("players", playerBox, 0, w, _pScroll, playersView, playersContent);
+        var pw = maxPlayerScroll > 0 ? w - 8 : w;
         var pc = Columns(pw, 9, 16, 8, 8, 15, 5, 5, 12, 12, 9);
         var ph = new[] { "UID", "이름", "직업", "이매진", "전투력", "요리", "시럽", "총 피해", "DPS", "지분" };
         for (var c = 0; c < ph.Length; c++)
             Text(playerRegion.transform, ph[c], pc[c].X + 4, 0, pc[c].W - 8, 20, 12, muted, c is 3 or 5 or 6 ? TextAlignmentOptions.Midline : c >= 4 ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft); // cuisine and syrup: header and icon both centred
+        TextMeshProUGUI playersNote = null;
+        var playerCount = _record.Players.Count;
         if (maxPlayerScroll > 0)
-            Text(playerRegion.transform, $"{_pScroll + 1}-{Math.Min(_record.Players.Count, _pScroll + shownPlayers)} / {_record.Players.Count}  (휠로 넘기기)", w - 260, 20 + shownPlayers * rowH, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
-        double py = 20;
-        for (var i = _pScroll; i < Math.Min(_record.Players.Count, _pScroll + shownPlayers); i++)
+            playersNote = Text(playerRegion.transform, RangeNote(_pScroll, rowH, playersView, playerCount), w - 260, 20 + playersView, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
+        for (var i = (int)Math.Floor(playersWindow.From / rowH); i < _record.Players.Count; i++)
         {
+            var py = i * rowH - playersWindow.From;
+            if (py >= playersWindow.To - playersWindow.From) break;
             var player = _record.Players[i];
             var selected = player.Name == _selectedPlayer;
-            var row = UiKit.Button("P_" + i, playerRegion.transform, "", selected ? RowSelected : Row, () =>
+            var row = UiKit.Button("P_" + i, playersWindow.Content.transform, "", selected ? RowSelected : Row, () =>
             {
                 _selectedPlayer = player.Name;
                 _sScroll = 0;
@@ -592,12 +839,16 @@ internal sealed partial class SettingsView
             ImagineIcons(box.transform, pc[3], rowH, player.Imagines);
             MealIcon(box.transform, "food", pc[5], rowH, player.Cuisine, player.CuisineEffect, "요리");
             MealIcon(box.transform, "syrup", pc[6], rowH, player.Syrup, player.SyrupEffect, "시럽");
-            py += rowH;
         }
 
-        ScrollBar(playerRegion.transform, w, 20, shownPlayers * rowH, _record.Players.Count, shownPlayers, _pScroll);
+        var playersBar = ScrollBar(playerRegion.transform, w, 20, playersView, (int)playersContent, (int)playersView, (int)_pScroll);
+        playersWindow.Sync = position =>
+        {
+            playersBar?.Invoke(position);
+            if (playersNote != null) playersNote.text = RangeNote(position, rowH, playersView, playerCount);
+        };
         var chosen = _record.Players.FirstOrDefault(p => p.Name == _selectedPlayer);
-        top += 20 + shownPlayers * rowH + 16 + 8;
+        top += 20 + playersView + 16 + 8;
         if (chosen == null) return;
 
         // 3. damage per second over the fight
@@ -625,7 +876,7 @@ internal sealed partial class SettingsView
         UiKit.Place(image.gameObject, column.X + column.W - size - 4, (rowH - 2 - size) / 2, size, size);
         var target = image.gameObject;
         UiKit.Hover(target, () => _root.ShowTip(target, "가장 먼저 공격"), () => _root.HideTip(target));
-        UiKit.Scroller(target, rowH, steps => _regionScroll["players"]?.Invoke(steps));
+        UiKit.ScrollerPixels(target, () => rowH, pixels => _regionScroll["players"]?.Invoke(pixels));
     }
 
     /// <summary>The two imagines worn in a record's fight as pictures, with name (tier) shown while the cursor rests on one, like in the meter.</summary>
@@ -648,7 +899,7 @@ internal sealed partial class SettingsView
             var tip = imagine.Name.Length == 0 ? null : imagine.Tier > 0 ? $"{imagine.Name} ({imagine.Tier})" : imagine.Name;
             var target = image.gameObject;
             if (tip != null) UiKit.Hover(target, () => _root.ShowTip(target, tip), () => _root.HideTip(target));
-            UiKit.Scroller(target, rowH, steps => _regionScroll["players"]?.Invoke(steps));
+            UiKit.ScrollerPixels(target, () => rowH, pixels => _regionScroll["players"]?.Invoke(pixels));
         }
     }
 
@@ -664,7 +915,7 @@ internal sealed partial class SettingsView
         var tip = effect.Length > 0 ? effect : fallback;
         var target = image.gameObject;
         UiKit.Hover(target, () => _root.ShowTip(target, tip), () => _root.HideTip(target));
-        UiKit.Scroller(target, rowH, steps => _regionScroll["players"]?.Invoke(steps)); // the icon must not swallow the wheel and the drag
+        UiKit.ScrollerPixels(target, () => rowH, pixels => _regionScroll["players"]?.Invoke(pixels)); // the icon must not swallow the wheel and the drag
     }
 
     void SwitchDetail(string tab)
@@ -748,29 +999,37 @@ internal sealed partial class SettingsView
     {
         var muted = new Color(0.62f, 0.68f, 0.76f, 1f);
         const double rowH = 22;
-        var visible = Math.Max(1, (int)((h - 22 - 16) / rowH));
-        var maxScroll = Math.Max(0, player.Skills.Count - visible);
+        var view = Math.Max(rowH, h - 22 - 16);
+        var content = player.Skills.Count * rowH;
+        var maxScroll = Math.Max(0, content - view);
         _sScroll = Math.Clamp(_sScroll, 0, maxScroll);
-        var region = Region("skills", x, y, w, h, rowH, steps =>
+        var region = Region("skills", x, y, w, h, rowH, pixels =>
         {
-            _sScroll = Math.Clamp(_sScroll + steps, 0, maxScroll);
-            Redraw();
+            var next = Math.Clamp(_sScroll + pixels, 0, maxScroll);
+            if (Math.Abs(next - _sScroll) < 0.5) return;
+            _sScroll = next;
+            if (!FastScroll("skills", next)) Redraw();
         });
+        var box = ListBox(region.transform, 0, 22, w, view);
+        var window = OpenList("skills", box, 0, w, _sScroll, view, content);
         // UID | skill | damage | hits | crit | lucky | share
-        var sw = player.Skills.Count > visible ? w - 8 : w;
+        var sw = maxScroll > 0 ? w - 8 : w;
         var cols = Columns(sw, 10, 30, 14, 10, 12, 12, 12);
         var names = new[] { "UID", "스킬", "피해", "타수", "치명", "행운", "지분" };
         for (var c = 0; c < names.Length; c++)
             Text(region.transform, names[c], cols[c].X + 4, 0, cols[c].W - 8, 20, 12, muted, c >= 2 ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft);
+        TextMeshProUGUI note = null;
+        var count = player.Skills.Count;
         if (maxScroll > 0)
-            Text(region.transform, $"{_sScroll + 1}-{Math.Min(player.Skills.Count, _sScroll + visible)} / {player.Skills.Count}  (휠로 넘기기)", w - 260, h - 17, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
-        double yy = 22;
+            note = Text(region.transform, RangeNote(_sScroll, rowH, view, count), w - 260, h - 17, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
         var total = Math.Max(1, player.Total);
-        for (var i = _sScroll; i < Math.Min(player.Skills.Count, _sScroll + visible); i++)
+        for (var i = (int)Math.Floor(window.From / rowH); i < player.Skills.Count; i++)
         {
+            var yy = i * rowH - window.From;
+            if (yy >= window.To - window.From) break;
             var s = player.Skills[i];
             var share = (double)s.Damage / total;
-            var row = UiKit.Box("S" + i, region.transform, Row);
+            var row = UiKit.Box("S" + i, window.Content.transform, Row);
             UiKit.Place(row.gameObject, 0, yy, sw, rowH - 1);
             var bar = UiKit.Box("Bar", row.transform, new Color(0.9f, 0.6f, 0.2f, 0.35f));
             var rt = UiKit.Rt(bar.gameObject);
@@ -791,38 +1050,50 @@ internal sealed partial class SettingsView
             };
             for (var c = 0; c < cells.Length; c++)
                 Text(row.transform, cells[c], cols[c].X + 4, 0, cols[c].W - 8, rowH, 13, c == 0 ? muted : Color.white, c >= 2 ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft);
-            yy += rowH;
         }
 
-        ScrollBar(region.transform, w, 22, visible * rowH, player.Skills.Count, visible, _sScroll);
-        if (player.Skills.Count == 0) Text(region.transform, "사용한 스킬 기록이 없습니다.", 6, yy, w - 12, 22, 13, muted);
+        var skillBar = ScrollBar(region.transform, w, 22, view, (int)content, (int)view, (int)_sScroll);
+        window.Sync = position =>
+        {
+            skillBar?.Invoke(position);
+            if (note != null) note.text = RangeNote(position, rowH, view, count);
+        };
+        if (player.Skills.Count == 0) Text(region.transform, "사용한 스킬 기록이 없습니다.", 6, 22, w - 12, 22, 13, muted);
     }
 
     void DrawBuffs(double x, double y, double w, double h, RecordPlayerDto player)
     {
         var muted = new Color(0.62f, 0.68f, 0.76f, 1f);
         const double rowH = 22;
-        var visible = Math.Max(1, (int)((h - 22 - 16) / rowH));
-        var maxScroll = Math.Max(0, player.Buffs.Count - visible);
+        var view = Math.Max(rowH, h - 22 - 16);
+        var content = player.Buffs.Count * rowH;
+        var maxScroll = Math.Max(0, content - view);
         _bScroll = Math.Clamp(_bScroll, 0, maxScroll);
-        var region = Region("buffs", x, y, w, h, rowH, steps =>
+        var region = Region("buffs", x, y, w, h, rowH, pixels =>
         {
-            _bScroll = Math.Clamp(_bScroll + steps, 0, maxScroll);
-            Redraw();
+            var next = Math.Clamp(_bScroll + pixels, 0, maxScroll);
+            if (Math.Abs(next - _bScroll) < 0.5) return;
+            _bScroll = next;
+            if (!FastScroll("buffs", next)) Redraw();
         });
+        var box = ListBox(region.transform, 0, 22, w, view);
+        var window = OpenList("buffs", box, 0, w, _bScroll, view, content);
         // time | UID | buff | stacks | duration | cooldown | state
-        var fw = player.Buffs.Count > visible ? w - 8 : w;
+        var fw = maxScroll > 0 ? w - 8 : w;
         var cols = Columns(fw, 8, 10, 30, 8, 12, 12, 8);
         var names = new[] { "시간", "UID", "버프", "중첩", "지속", "쿨타임", "상태" };
         for (var c = 0; c < names.Length; c++)
             Text(region.transform, names[c], cols[c].X + 4, 0, cols[c].W - 8, 20, 12, muted, c >= 3 ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft);
+        TextMeshProUGUI note = null;
+        var count = player.Buffs.Count;
         if (maxScroll > 0)
-            Text(region.transform, $"{_bScroll + 1}-{Math.Min(player.Buffs.Count, _bScroll + visible)} / {player.Buffs.Count}  (휠로 넘기기)", w - 260, h - 17, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
-        double yy = 22;
-        for (var i = _bScroll; i < Math.Min(player.Buffs.Count, _bScroll + visible); i++)
+            note = Text(region.transform, RangeNote(_bScroll, rowH, view, count), w - 260, h - 17, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
+        for (var i = (int)Math.Floor(window.From / rowH); i < player.Buffs.Count; i++)
         {
+            var yy = i * rowH - window.From;
+            if (yy >= window.To - window.From) break;
             var b = player.Buffs[i];
-            var row = UiKit.Box("F" + i, region.transform, b.Active ? new Color(0.2f, 0.5f, 0.38f, 0.22f) : Row, raycast: true);
+            var row = UiKit.Box("F" + i, window.Content.transform, b.Active ? new Color(0.2f, 0.5f, 0.38f, 0.22f) : Row, raycast: true);
             UiKit.Place(row.gameObject, 0, yy, fw, rowH - 1);
             var description = _record.BuffInfo.FirstOrDefault(info => info.Name == b.Name)?.Description ?? "";
             if (description.Length > 0)
@@ -830,7 +1101,7 @@ internal sealed partial class SettingsView
                 var target = row.gameObject;
                 UiKit.Hover(target, () => _root.ShowTip(target, description), () => _root.HideTip(target)); // what the buff does, while the cursor rests on the row
                 // the hover handler would swallow the wheel and the drag, so the row scrolls the list itself
-                UiKit.Scroller(target, rowH, steps => _regionScroll["buffs"]?.Invoke(steps));
+                UiKit.ScrollerPixels(target, () => rowH, pixels => _regionScroll["buffs"]?.Invoke(pixels));
             }
 
             var cells = new[]
@@ -845,16 +1116,20 @@ internal sealed partial class SettingsView
             };
             for (var c = 0; c < cells.Length; c++)
                 Text(row.transform, cells[c], cols[c].X + 4, 0, cols[c].W - 8, rowH, 13, c == 1 ? muted : Color.white, c >= 3 ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft);
-            yy += rowH;
         }
 
-        ScrollBar(region.transform, w, 22, visible * rowH, player.Buffs.Count, visible, _bScroll);
-        if (player.Buffs.Count == 0) Text(region.transform, "얻은 버프 기록이 없습니다.", 6, yy, w - 12, 22, 13, muted);
+        var buffBar = ScrollBar(region.transform, w, 22, view, (int)content, (int)view, (int)_bScroll);
+        window.Sync = position =>
+        {
+            buffBar?.Invoke(position);
+            if (note != null) note.text = RangeNote(position, rowH, view, count);
+        };
+        if (player.Buffs.Count == 0) Text(region.transform, "얻은 버프 기록이 없습니다.", 6, 22, w - 12, 22, 13, muted);
     }
     /// <summary>A panel inside the body that scrolls with the mouse wheel.</summary>
     // The list areas live as long as the window: a redraw in the middle of a drag must not destroy the object being dragged.
     readonly Dictionary<string, GameObject> _regions = new();
-    readonly Dictionary<string, Action<int>> _regionScroll = new();
+    readonly Dictionary<string, Action<double>> _regionScroll = new();
 
     const double ListBarWidth = 3; // the thin bar at the right edge of every list that scrolls (as thin as the chat window's)
 
@@ -862,9 +1137,9 @@ internal sealed partial class SettingsView
     /// The thin bar at the right edge of a list: its thumb is as long as the share of the rows that shows and sits where the list is scrolled to.
     /// Nothing is drawn when every row fits. Call it after the rows are made, so the bar lies above them.
     /// </summary>
-    void ScrollBar(Transform parent, double right, double y, double height, int total, int visible, int scroll)
+    Action<double> ScrollBar(Transform parent, double right, double y, double height, int total, int visible, int scroll)
     {
-        if (total <= visible || height < 24) return;
+        if (total <= visible || height < 24) return null;
         var track = UiKit.Box("ScrollTrack", parent, new Color(1f, 1f, 1f, 0.10f));
         var thumb = UiKit.Box("ScrollThumb", parent, new Color(1f, 1f, 1f, 0.5f));
         var length = Math.Max(18, height * visible / total);
@@ -872,15 +1147,65 @@ internal sealed partial class SettingsView
         var offset = (height - length) * Math.Clamp(scroll, 0, max) / max;
         UiKit.Place(track.gameObject, right - ListBarWidth, y, ListBarWidth, height);
         UiKit.Place(thumb.gameObject, right - ListBarWidth, y + offset, ListBarWidth, length);
+        return position => UiKit.Place(thumb.gameObject, right - ListBarWidth, y + (height - length) * Math.Clamp(position, 0, max) / max, ListBarWidth, length);
     }
 
-    GameObject Region(string key, double x, double y, double w, double h, double rowHeight, Action<int> scroll)
+    /// <summary>
+    /// A list scrolled by pixels draws only the rows in a window around the part in view (one viewport above and below) into a container; scrolling then only moves the container,
+    /// and the rows are drawn again only when the scroll leaves that window (or when the content itself changes).
+    /// </summary>
+    sealed class ScrollWindow
+    {
+        public GameObject Content;
+        public double From, To, Total, View, Top, Width, Max, Scroll;
+        public bool Arrows; // the list has ▲ / ▼ buttons whose presence follows the scroll: reaching an end draws it again
+        public Action<double> Sync; // moves what shows the position (the thumb of the bar, the "n-m / total" note)
+    }
+
+    readonly Dictionary<string, ScrollWindow> _lists = new();
+
+    ScrollWindow OpenList(string key, Transform parent, double top, double width, double scroll, double view, double total)
+    {
+        var from = Math.Max(0, scroll - view);
+        var to = Math.Min(total, scroll + view * 2);
+        var content = UiKit.Node("Content", parent);
+        UiKit.Place(content, 0, top + from - scroll, width, Math.Max(1, to - from));
+        var window = new ScrollWindow { Content = content, From = from, To = to, Total = total, View = view, Top = top, Width = width, Scroll = scroll, Max = Math.Max(0, total - view) };
+        _lists[key] = window;
+        return window;
+    }
+
+    /// <summary>Moves the list to <paramref name="next"/> without drawing its rows again; false when the rows in the window do not cover it (the caller redraws).</summary>
+    bool FastScroll(string key, double next)
+    {
+        if (!_lists.TryGetValue(key, out var w) || w.Content == null) return false;
+        if (!(next >= w.From || w.From <= 0) || !(next + w.View <= w.To || w.To >= w.Total)) return false;
+        if (w.Arrows && ((w.Scroll > 0) != (next > 0) || (w.Scroll < w.Max) != (next < w.Max))) return false;
+        UiKit.Place(w.Content, 0, w.Top + w.From - next, w.Width, Math.Max(1, w.To - w.From));
+        w.Scroll = next;
+        w.Sync?.Invoke(next);
+        return true;
+    }
+
+    static string RangeNote(double scroll, double rowH, double view, int count) =>
+        $"{(int)Math.Floor(scroll / rowH) + 1}-{Math.Min(count, (int)Math.Ceiling((scroll + view) / rowH))} / {count}  (휠로 넘기기)";
+
+    /// <summary>A box inside a region that clips its rows to its own rectangle (so a row scrolled past the header above it is cut there).</summary>
+    static Transform ListBox(Transform parent, double x, double y, double w, double h)
+    {
+        var box = UiKit.Viewport("ListBox", parent);
+        UiKit.Place(box, x, y, w, Math.Max(1, h));
+        return box.transform;
+    }
+
+    GameObject Region(string key, double x, double y, double w, double h, double rowHeight, Action<double> scroll)
     {
         if (!_regions.TryGetValue(key, out var go) || go == null)
         {
             go = UiKit.Box("Region_" + key, _body.transform, new Color(1f, 1f, 1f, 0.03f), raycast: true).gameObject;
             _regions[key] = go;
-            UiKit.Scroller(go, rowHeight, steps => _regionScroll[key]?.Invoke(steps)); // wheel and drag
+            go.AddComponent<RectMask2D>(); // what a list draws past its edge is cut
+            UiKit.ScrollerPixels(go, () => rowHeight, pixels => _regionScroll[key]?.Invoke(pixels)); // wheel and drag, by pixels
         }
 
         _regionScroll[key] = scroll; // the newest drawing knows the current limits
