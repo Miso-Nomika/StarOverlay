@@ -29,6 +29,7 @@ public sealed class TargetAssistPlugin : IPlugin
     private const string BlockAutoSetting = "block-game-auto";
     private const string KillSetting = "switch-on-kill";
     private const string MarginSetting = "switch-margin";
+    private const string CounterSetting = "no-counter-follow-up";
     private const int PollMs = 1000;
     private const int MaxLines = 12;
 
@@ -67,6 +68,8 @@ public sealed class TargetAssistPlugin : IPlugin
         context.Controls.AddToggle(ListSetting, "목록 표시", true);
         context.Controls.AddText(BlockSetting, "적 한 명 높이(px, 30~100, 2씩)", DefaultBlockHeight.ToString(CultureInfo.InvariantCulture), MinBlockHeight, MaxBlockHeight, BlockStep);
         context.Controls.AddToggle(OffscreenSetting, "화면 밖 적 포함", true);
+        context.Controls.AddGroup("group-skill", "스킬 동작");
+        context.Controls.AddToggle(CounterSetting, "공중 반격 후속 끄기", false);
         // everything but the list of the enemies around depends on the area selection; a setting is shown only while the toggle it depends on is on (and that toggle is shown); the settings window sets a
         // setting in by the length of this chain and draws a line down its left side for each step
         context.Controls.ShowWhen("group-range", AreaSetting);
@@ -96,6 +99,7 @@ public sealed class TargetAssistPlugin : IPlugin
         context.Controls.Hint(KillSetting, "죽으면 해제 반지름 안에서 기준점에 가장 가까운 적을 바로 고정합니다");
         context.Controls.Hint(ManualSetting, "고정/변경 입력 시 기준점에 가까운 적을 고정합니다");
         context.Controls.Hint(BlockAutoSetting, "게임이 스스로 목표를 고르는 동작을 막습니다");
+        context.Controls.Hint(CounterSetting, "공중 반격이 대상을 친 뒤 뒤로 날아오르는 후속 동작 없이 끝납니다.");
         context.Ui.AddEditor("target.assist.air", "땅/공중 형태", _air.Rows, _air.Candidates, _air.Apply, "최근 사용한 스킬 (땅·공중 형태가 있는 스킬 선택)", "스킬을 한 번 사용하면 여기에 나타납니다", "스킬 ID 입력");
         context.Ui.AddList("target.assist.list", Rows, "", BlockHeight);
         TargetAssist.SetActive(true);
@@ -124,6 +128,7 @@ public sealed class TargetAssistPlugin : IPlugin
         var settings = _context?.Settings;
         if (settings == null) return;
         TargetAssist.SetSkillForms(_air?.SkyIds(), _air?.GroundIds());
+        TargetAssist.SetNoCounterFollowUp(settings.Get(CounterSetting) == "true");
         var detect = int.TryParse(settings.Get(DetectSetting), NumberStyles.Integer, CultureInfo.InvariantCulture, out var d) ? d : TargetAssist.DefaultDetectDistance;
         var releaseDistance = int.TryParse(settings.Get(ReleaseDistSetting), NumberStyles.Integer, CultureInfo.InvariantCulture, out var r) ? r : TargetAssist.DefaultReleaseDistance;
         TargetAssist.SetOptions(detect, releaseDistance, settings.Get(ListSetting) != "false", settings.Get(OffscreenSetting) != "false",

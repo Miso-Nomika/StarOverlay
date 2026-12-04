@@ -52,7 +52,7 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
             var text = read(SettingKey);
             if (!string.IsNullOrWhiteSpace(text))
             {
-                var items = (JsonSerializer.Deserialize<List<Item>>(text, RuleModel.Options) ?? []).Where(item => item.B > 0).GroupBy(item => item.B).Select(group => group.First()).ToList();
+                var items = (JsonSerializer.Deserialize<List<Item>>(text, RuleModel.Options) ?? []).Where(item => item.B > 0).ToList(); // a buff may have several rules: the agent tries them from the top
                 foreach (var item in items)
                 {
                     if (item.D > 0 && !item.Ds.Contains(item.D)) item.Ds.Insert(0, item.D);
@@ -123,7 +123,8 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
         lock (_lock)
         {
             var recent = seen();
-            return Load().Select(item =>
+            var items = Load();
+            return items.Select((item, position) =>
             {
                 var families = item.Ds.Select(SkillBook.FamilyOf).ToHashSet();
                 var dChoices = item.Ds.Select((id, index) => new EditChoiceView(id.ToString(CultureInfo.InvariantCulture), RuleModel.NameOf(id), RuleModel.Picture(id), true, "d", index + 1))
@@ -132,7 +133,8 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
                 var aChoices = recent.Select(SkillBook.FamilyOf).Where(id => id > 0 && !families.Contains(id)).Concat(item.As).Distinct()
                     .Select(id => new EditChoiceView(id.ToString(CultureInfo.InvariantCulture), RuleModel.NameOf(id), RuleModel.Picture(id), item.As.Contains(id), "a"));
                 var dValue = item.Ds.Count == 0 ? "없음" : item.Ds.Count == 1 ? Short(SkillBook.NameOf(item.Ds[0])) : item.Ds.Count.ToString(CultureInfo.InvariantCulture) + "개";
-                return new EditRowView(item.B.ToString(CultureInfo.InvariantCulture), BuffName(item.B) + " (" + item.B.ToString(CultureInfo.InvariantCulture) + ")",
+                var (key, rank, count) = RowKey(items, position);
+                return new EditRowView(key, BuffName(item.B) + " (" + item.B.ToString(CultureInfo.InvariantCulture) + ")" + (count > 1 ? " · " + rank.ToString(CultureInfo.InvariantCulture) + "순위" : ""),
                     item.Ds.Count > 0 ? RuleModel.Picture(item.Ds[0]) : "",
                     [
                         new EditFieldView("stacks", "중첩", item.N.ToString(CultureInfo.InvariantCulture) + " 이상", false, Stepper: true),
@@ -144,14 +146,39 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
         }
     }
 
-    /// <summary>The own buffs that came or changed in the last minute and are not a rule yet, the latest first.</summary>
+    /// <summary>
+    /// The key of the row at <paramref name="position"/>: the buff number for its first rule (the key rules had before a buff could have several), "B#k" for its k-th further one. So a key stays with its row
+    /// when rows of other buffs move, and every row is told apart. Also the row's rank among the rules of its buff (1: tried first) and how many rules the buff has.
+    /// </summary>
+    private static (string Key, int Rank, int Count) RowKey(List<Item> items, int position)
+    {
+        var b = items[position].B;
+        var before = 0;
+        for (var i = 0; i < position; i++)
+            if (items[i].B == b) before++;
+        var key = b.ToString(CultureInfo.InvariantCulture) + (before > 0 ? "#" + before.ToString(CultureInfo.InvariantCulture) : "");
+        return (key, before + 1, items.Count(item => item.B == b));
+    }
+
+    /// <summary>The index of the row a key names ("B" or "B#k", see <see cref="RowKey"/>), -1 when there is none.</summary>
+    private static int RowIndex(List<Item> items, string key)
+    {
+        var hash = key.IndexOf('#');
+        var occurrence = 0;
+        if (!int.TryParse(hash < 0 ? key : key[..hash], NumberStyles.Integer, CultureInfo.InvariantCulture, out var b) || b <= 0) return -1;
+        if (hash >= 0 && (!int.TryParse(key[(hash + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out occurrence) || occurrence < 0)) return -1;
+        for (var i = 0; i < items.Count; i++)
+            if (items[i].B == b && occurrence-- == 0) return i;
+        return -1;
+    }
+
+    /// <summary>The own buffs that came or changed in the last minute, the latest first; also a buff that has a rule already (a buff may have several rules, e.g. for different stacks).</summary>
     public IReadOnlyList<EditCandidateView> Candidates()
     {
         lock (_lock)
         {
-            var known = Load().Select(item => item.B).ToHashSet();
             var now = nowMs();
-            return _seen.Where(pair => !known.Contains(pair.Key) && now - pair.Value.Seen <= RecentMs)
+            return _seen.Where(pair => now - pair.Value.Seen <= RecentMs)
                 .OrderByDescending(pair => pair.Value.Seen)
                 .Take(MaxCandidates)
                 .Select(pair =>
@@ -165,7 +192,7 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
     }
 
     /// <summary>
-    /// What the editor did: add (a buff number or a candidate), delete, up, down, field "stacks:up" / "stacks:down" (one stack more or less, kept between 1 and 20), choice ("d:&lt;skill&gt;" checks or unchecks a skill D,
+    /// What the editor did: add (a buff number or a candidate: a new row at the bottom, also for a buff that has rules), and on the row of a key ("B" or "B#k") delete, up, down, field "stacks:up" / "stacks:down" (one stack more or less, kept between 1 and 20), choice ("d:&lt;skill&gt;" checks or unchecks a skill D,
     /// a new one goes last; "a:&lt;skill&gt;" a skill A), choice-up / choice-down ("d:&lt;skill&gt;": the skill D moves one place in the order).
     /// </summary>
     public void Apply(EditOp op)
@@ -173,13 +200,19 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
         lock (_lock)
         {
             var items = Load();
-            if (!int.TryParse(op.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) || id <= 0) return;
-            var index = items.FindIndex(item => item.B == id);
+            if (op.Action == "add")
+            {
+                // a buff number (typed or a candidate): a new rule at the bottom with one stack, also for a buff that has rules already
+                if (!int.TryParse(op.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) || id <= 0) return;
+                items.Add(new Item { B = id });
+                Save(items);
+                return;
+            }
+
+            var index = RowIndex(items, op.Key); // the row's own key: several rows may have the same buff
+            if (index < 0) return;
             switch (op.Action)
             {
-                case "add" when index < 0:
-                    items.Add(new Item { B = id });
-                    break;
                 case "delete" when index >= 0:
                     items.RemoveAt(index);
                     break;

@@ -134,6 +134,9 @@ public sealed partial class GameCapture
     {
         if (hit.OwnerId == 0) return;
         var attacker = hit.TopSummonerId != 0 ? hit.TopSummonerId : hit.AttackerUuid;
+#if DEV_TOOLS
+        DiagTornado(hit, target, attacker);
+#endif
         if (attacker == 0 || !IsPlayer(attacker) || !TrackPlayer(attacker)) return;
         var fighter = Take(attacker);
         NoteProfession(fighter, hit.OwnerId);

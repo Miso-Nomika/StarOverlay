@@ -4,6 +4,7 @@ using StarOverlay.Framework;
 using Zproto;
 using ActivityNtf = BPSR_ZDPSLib.ServiceMethods.WorldActivityNtf;
 using WorldCall = BPSR_ZDPSLib.ServiceMethods.WorldProxy;
+using WorldNtfId = BPSR_ZDPSLib.ServiceMethods.WorldNtf;
 
 namespace StarOverlay.Game;
 
@@ -14,12 +15,62 @@ public sealed partial class GameCapture
     {
         cap.RegisterUnhandledHandler(OnClientNotify);
         cap.RegisterUnhandledProxyHandler(OnClientCall);
+        // what the server says about the stages of a skill (찰나 진단: does the server pick the next stage?)
+        cap.RegisterWorldNotifyHandler(WorldNtfId.SyncServerSkillStageEnd, (payload, _) => FlashServer("server: SyncServerSkillStageEnd", WorldNtfCsharp.Types.SyncServerSkillStageEnd.Parser, payload));
+        cap.RegisterWorldNotifyHandler(WorldNtfId.SyncServerSkillEnd, (payload, _) => FlashServer("server: SyncServerSkillEnd", WorldNtfCsharp.Types.SyncServerSkillEnd.Parser, payload));
+        cap.RegisterWorldNotifyHandler(WorldNtfId.SyncClientUseSkill, (payload, _) => FlashServer("server: SyncClientUseSkill", WorldNtfCsharp.Types.SyncClientUseSkill.Parser, payload));
+    }
+
+    // 찰나 진단: the skill uuids of my recent uses of 찰나 (1424) and when the last one was sent; the stage messages of those uuids (and every server stage message for 3 s after a use) go to tornado-diag.txt
+    static readonly HashSet<int> FlashUuids = [];
+    static long _flashSentAt;
+    const int FlashSkillId = 1424;
+
+    static bool FlashRecent => Environment.TickCount64 - Volatile.Read(ref _flashSentAt) < 3000;
+
+    static void FlashServer(string name, Google.Protobuf.MessageParser parser, ReadOnlySpan<byte> payload)
+    {
+        if (!FlashRecent) return;
+        try
+        {
+            TornadoWrite($"{name} {parser.ParseFrom(payload.ToArray())}");
+        }
+        catch (Exception)
+        {
+            TornadoWrite(name + " (unreadable)");
+        }
+    }
+
+    /// <summary>The stage messages the client sends (as a notify or as a call): ClientStageEnd (current stage, next stage, condition id, trigger index) and SyncSkillStageTrigger, for the uuid of a 찰나.</summary>
+    static void FlashClientStage(uint method, ReadOnlySpan<byte> body, string via)
+    {
+        try
+        {
+            if (method == (uint)ActivityNtf.ClientStageEnd)
+            {
+                var m = WorldCsharp.Types.ClientStageEnd.Parser.ParseFrom(body);
+                bool mine;
+                lock (FlashUuids) mine = FlashUuids.Contains(m.SkillUuid);
+                if (mine || FlashRecent) TornadoWrite($"client: ClientStageEnd ({via}) uuid={m.SkillUuid} {m.CurStageIndex} -> {m.NextStageIndex} condition={m.ConditionId} trigger={m.TriggerIndex} time={m.Time}{(mine ? "" : " (uuid not a 찰나)")}");
+            }
+            else if (method == (uint)ActivityNtf.SyncSkillStageTrigger)
+            {
+                var m = WorldCsharp.Types.SyncSkillStageTrigger.Parser.ParseFrom(body);
+                bool mine;
+                lock (FlashUuids) mine = FlashUuids.Contains(m.SkillUuid);
+                if (mine || FlashRecent) TornadoWrite($"client: SyncSkillStageTrigger ({via}) uuid={m.SkillUuid} triggerType={m.TriggerType} time={m.Time}{(mine ? "" : " (uuid not a 찰나)")}");
+            }
+        }
+        catch (Exception)
+        {
+        }
     }
 
     // the client's own notifies (UseSkill, ClientTargetChange, SetAiming, NewMove ...) are the WorldActivityNtf service; every other service is the server talking to the client
     static void OnClientNotify(NotifyId id, ReadOnlySpan<byte> payload, ExtraPacketData extra)
     {
         if (id.ServiceId != (ulong)EServiceId.WorldActivityNtf) return;
+        if (id.MethodId is (uint)ActivityNtf.ClientStageEnd or (uint)ActivityNtf.SyncSkillStageTrigger) FlashClientStage((uint)id.MethodId, payload, "notify");
         if (!PacketDebug.Active && id.MethodId != (uint)ActivityNtf.UseSkill) return;
         var name = Enum.IsDefined(typeof(ActivityNtf), (int)id.MethodId) ? ((ActivityNtf)id.MethodId).ToString() : "알 수 없음(0x" + id.MethodId.ToString("X") + ")";
         var detail = "";
@@ -30,6 +81,17 @@ public sealed partial class GameCapture
                 var p = WorldCsharp.Types.UseSkill.Parser.ParseFrom(payload).Param;
                 detail = $"스킬 {p.Skillid} · 목표 {p.TargetUuid} · 목표위치 {p.TargetPos} · 내위치 {p.CurPos}";
                 Diag("UseSkill " + p);
+                if (p.Skillid == FlashSkillId)
+                {
+                    lock (FlashUuids)
+                    {
+                        if (FlashUuids.Count > 200) FlashUuids.Clear();
+                        FlashUuids.Add(p.SkillUuid);
+                    }
+
+                    Volatile.Write(ref _flashSentAt, Environment.TickCount64);
+                    TornadoWrite($"client: UseSkill 찰나 uuid={p.SkillUuid} level={p.SkillLevel} beginTime={p.BeginTime} target={p.TargetUuid}");
+                }
             }
             else if (id.MethodId == (uint)ActivityNtf.ClientTargetChange)
             {
@@ -49,6 +111,17 @@ public sealed partial class GameCapture
 
     static void OnClientCall(ProxyId id, ReadOnlySpan<byte> payload, ExtraPacketData extra)
     {
+        if (id.ServiceId == (uint)EProxyServiceId.World && id.MethodId is (uint)WorldCall.ClientStageEnd or (uint)WorldCall.SyncSkillStageTrigger)
+        {
+            try
+            {
+                FlashClientStage(id.MethodId == (uint)WorldCall.ClientStageEnd ? (uint)ActivityNtf.ClientStageEnd : (uint)ActivityNtf.SyncSkillStageTrigger, Unwrap(payload), "call");
+            }
+            catch (Exception)
+            {
+            }
+        }
+
         if (id.ServiceId == (uint)EProxyServiceId.World && id.MethodId == (uint)WorldCall.UseSlot)
         {
             try
@@ -214,6 +287,64 @@ public sealed partial class GameCapture
         }
         catch (Exception)
         {
+        }
+    }
+
+    // the skill ids (OwnerId of a hit = TypeEnum of DamageAttrTable) of the damage ids 찰나 114240101/114240102, 찰나 연격 11499040101, 토네이도 11499030102/314050100, 대형 토네이도 11499080101
+    static readonly Dictionary<int, string> TornadoSkills = new()
+    {
+        [1424] = "찰나",
+        [149904] = "찰나 연격",
+        [149903] = "토네이도",
+        [140501] = "토네이도(314050100)",
+        [149908] = "대형 토네이도",
+    };
+
+    static int _tornadoLines;
+
+    /// <summary>
+    /// Development log of my own hits of 찰나 and the tornadoes (to see which stage of 찰나 makes a tornado): %LOCALAPPDATA%\StarOverlay\tornado-diag.txt, one line per hit, at most 3000 lines per run.
+    /// The attacker uuid is written apart from mine, so a hit of a summoned entity (the tornado itself) shows as such.
+    /// </summary>
+    void DiagTornado(SyncDamageInfo hit, long target, long attacker)
+    {
+        if (!TornadoSkills.TryGetValue(hit.OwnerId, out var name)) return;
+        var self = Volatile.Read(ref _self);
+        if (self == 0 || attacker != self) return;
+        var amount = hit.Value != 0 ? hit.Value : hit.LuckyValue;
+        var source = hit.AttackerUuid == self ? "me" : "summon " + hit.AttackerUuid;
+        TornadoWrite($"hit: {name} skill={hit.OwnerId} level={hit.OwnerLevel} stage={hit.OwnerStage} hitEvent={hit.HitEventId} target={target} damage={amount} hpLessen={hit.HpLessenValue} crit={hit.IsCrit} flag={hit.TypeFlag} miss={hit.IsMiss} type={hit.Type} source={hit.DamageSource} by={source} passive={hit.PassiveUuid} mode={hit.DamageMode}");
+    }
+
+    static readonly object TornadoGate = new();
+
+    /// <summary>One line of tornado-diag.txt ("HH:mm:ss.fff [service] text"), at most 3000 per run. The in-game agent appends to the same file ("[game]"), so it is opened shared and a busy file is tried again.</summary>
+    static void TornadoWrite(string text)
+    {
+        lock (TornadoGate)
+        {
+            if (_tornadoLines >= 3000) return;
+            _tornadoLines++;
+            var bytes = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:HH:mm:ss.fff} [service] {text}{Environment.NewLine}");
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarOverlay");
+                    Directory.CreateDirectory(folder);
+                    using var file = new FileStream(Path.Combine(folder, "tornado-diag.txt"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                    file.Write(bytes);
+                    return;
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(2);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+            }
         }
     }
 

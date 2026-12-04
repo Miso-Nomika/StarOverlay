@@ -202,6 +202,9 @@ public sealed class TargetDto
     /// <summary>The skill numbers (all forms) that are played in their ground form also while the player is in the air.</summary>
     public List<int> GroundSkills { get; set; } = [];
 
+    /// <summary>"공중 반격 후속 끄기": 공중 반격 ends after its hit, without the follow-up (the jump back).</summary>
+    public bool NoCounterFollowUp { get; set; }
+
     /// <summary>How near (meters) an enemy must be to be picked.</summary>
     public int DetectDistance { get; set; } = 14;
 

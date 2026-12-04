@@ -76,6 +76,7 @@ public static class TargetAssist
     private static bool _blockGameAuto;
     private static int[] _airSkills = [];
     private static int[] _groundSkills = [];
+    private static bool _noCounterFollowUp;
     private static TargetCandidate[] _candidates = [];
     private static int _holders;
 
@@ -189,6 +190,12 @@ public static class TargetAssist
         get { lock (Gate) return _groundSkills; }
     }
 
+    /// <summary>"공중 반격 후속 끄기": 공중 반격 ends after its hit, without the follow-up that jumps back (off by default).</summary>
+    public static bool NoCounterFollowUp
+    {
+        get { lock (Gate) return _noCounterFollowUp; }
+    }
+
     /// <summary>The margin (pixels) of the centre correction before it switches to an enemy nearer to the middle of the screen.</summary>
     public static int SwitchMargin
     {
@@ -245,6 +252,7 @@ public static class TargetAssist
             _blockGameAuto = false;
             _airSkills = [];
             _groundSkills = [];
+            _noCounterFollowUp = false;
             _candidates = [];
         }
     }
@@ -312,6 +320,18 @@ public static class TargetAssist
             if (_airSkills.SequenceEqual(air) && _groundSkills.SequenceEqual(ground)) return;
             _airSkills = air;
             _groundSkills = ground;
+        }
+
+        Changed?.Invoke();
+    }
+
+    /// <summary>Sets "공중 반격 후속 끄기"; the agent is told when it changed.</summary>
+    public static void SetNoCounterFollowUp(bool on)
+    {
+        lock (Gate)
+        {
+            if (_noCounterFollowUp == on) return;
+            _noCounterFollowUp = on;
         }
 
         Changed?.Invoke();
