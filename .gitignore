@@ -8,6 +8,8 @@ local/
 
 # working notes and the checks of this PC (they are not shipped)
 작업현황.md
+BPSR_CSharpCombat.md
+BPSR_LuaFunction.md
 tests/
 
 # editors, shortcuts, logs, databases
