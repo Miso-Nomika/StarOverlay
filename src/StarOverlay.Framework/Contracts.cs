@@ -157,9 +157,20 @@ public sealed record IconView(
 
 /// <summary>
 /// A field of an edited row: a button that sends the op "field" with <paramref name="Name"/> (lit while a <paramref name="Toggle"/> is "on"). A <paramref name="Stepper"/> shows "▼ label value ▲" instead:
-/// the arrows send the op "field" with "&lt;name&gt;:down" and "&lt;name&gt;:up", the value itself is not pressed.
+/// the arrows send the op "field" with "&lt;name&gt;:down" and "&lt;name&gt;:up", the value itself is not pressed. A field whose name starts with "text" is only words (nothing to press). An empty
+/// <paramref name="Label"/> shows the value alone.
+/// In a sentence (a row without a name) a "text…" field is plain letters, a little smaller than a button's, only as wide as the letters (not pressable, never stretched), and a "chip…" field is the
+/// name the sentence is about (a skill, a buff): not pressable either, but in a dark box that shares the room left like a button; "choices"/"pick:" buttons hold only the name.
+/// <see cref="Span"/> is how many places of a row with a name the field covers (2: the width of two places and the gap between them, so it fills the same room as two fields of another row); it
+/// does not change a row without a name (a sentence).
 /// </summary>
-public sealed record EditFieldView(string Name, string Label, string Value, bool Toggle, bool Stepper = false);
+public sealed record EditFieldView(string Name, string Label, string Value, bool Toggle, bool Stepper = false)
+{
+    /// <summary>A picture drawn inside the button or chip right before its caption (same forms as <see cref="EditRowView.Image"/>: "tex:&lt;name&gt;", "file:&lt;path&gt;"); empty: none.</summary>
+    public string Image { get; init; } = "";
+
+    public int Span { get; init; } = 1;
+}
 
 /// <summary>
 /// One line of a checklist under an edited row: the picture and name, and whether it is checked. <paramref name="Group"/> names the checklist the line belongs to when a row has
@@ -169,8 +180,17 @@ public sealed record EditFieldView(string Name, string Label, string Value, bool
 /// </summary>
 public sealed record EditChoiceView(string Key, string Name, string Image, bool On, string Group = "", int Order = 0);
 
-/// <summary>A row of an editor; <paramref name="Choices"/> (when given) is a checklist the window opens under the row when the user presses its "choices" field (or "choices:&lt;group&gt;" for the lines of one group).</summary>
-public sealed record EditRowView(string Key, string Name, string Image, IReadOnlyList<EditFieldView> Fields, IReadOnlyList<EditChoiceView>? Choices = null);
+/// <summary>A row of an editor (an empty <paramref name="Name"/>: the row reads as a sentence, its fields run from the left after the picture); <paramref name="Choices"/> (when given) is a checklist the window opens under the row when the user presses its "choices" field (or "choices:&lt;group&gt;" for the lines of one group).</summary>
+public sealed record EditRowView(string Key, string Name, string Image, IReadOnlyList<EditFieldView> Fields, IReadOnlyList<EditChoiceView>? Choices = null)
+{
+    /// <summary>
+    /// The row's on/off switch, left of its delete button (null: the row has none). Off: the row is kept but not used, and drawn dimmed. Pressing the switch sends the op "toggle".
+    /// </summary>
+    public bool? On { get; init; }
+
+    /// <summary>The row belongs to the row above it: drawn moved in under it, without arrows of its own (it moves with that row).</summary>
+    public bool Child { get; init; }
+}
 
 public sealed record EditCandidateView(string Key, string Name, string Image, string Detail);
 
@@ -195,6 +215,11 @@ public interface IUiRegistry
         string candidatesTitle = "",
         string candidatesEmpty = "",
         string keypadTitle = "");
+
+    /// <summary>A short note shown above the rows of an editor added before (e.g. how the order of the rows counts). Hosts that do not show it ignore it.</summary>
+    void HintEditor(string id, string hint)
+    {
+    }
 
     void AddLabel(string id, string title, Func<string> text);
 

@@ -23,7 +23,7 @@ namespace StarOverlay.Ingame.Targeting;
 /// the same enemies are reported to the service (name, level, health, distance, place on the screen) for the plugin's window, while the plugin shows its list. While the
 /// plugin is off, or the game is still starting, it does nothing at all.
 /// </summary>
-static class TargetAssistBridge
+static partial class TargetAssistBridge
 {
     const float ListEvery = 0.5f;  // seconds between two reports of the enemies
     const float AutoEvery = 0.2f;  // seconds between two looks of the centre correction
@@ -52,200 +52,28 @@ static class TargetAssistBridge
     static bool _failedLogged;
     static float _nextRange;
     static float _nextAuto;
-#if DEV_TOOLS
-    static float _verifyAt;
-    static long _verifyUuid;
-#endif
 
     const float RangeDefault = 14f;
     const float GameMonsterReach = 14f, GameBossReach = 28f; // the reach of the game itself: what is looked at while the area selection is off
     const float ListReach = 42f; // how far the list of the enemies shows (meters): the largest release distance
 
-#if DEV_TOOLS
-    // ---- development build only (reads values, hooks nothing): when the game's "addition weight" window of the current target opens and stops (it advances every frame while
-    // the player attacks) and every change of the target with who made it; written to the diag file as target-probe lines
-    static ulong _probeAdd;
-    static long _probeTarget = -1;
-    static float _probeLastAdvance = -1f;
-    static bool _probeAttacking, _probePluginMove;
-    static float _retargetAt = -100f;
-    static bool _lockWas;
-    static long _lockUuid;
-    static long _retargetUuid;
-    static bool _lockChecked;
-    static bool _callsPatched;
-    static float _clearedAt = -100f;
-
-    // Which functions of the game choose a target after a kill: each call of the "choose again" functions is written with the time left of the game's interval, its next check time
-    // and the target it has just then; the periodic one (innerSelectTarget) only within a second after the target was cleared. Read-only: the postfix changes nothing.
-    static void ProbePatchCalls()
-    {
-        _callsPatched = true;
-        try
-        {
-            var harmony = new Harmony("staroverlay.targetprobecalls");
-            foreach (var name in new[] { "reSelectTarget", "selectNewTarget", "processTarget" })
-                harmony.Patch(AccessTools.Method(typeof(TargetComp), name), postfix: new HarmonyMethod(typeof(TargetAssistBridge), nameof(ProbeCall)));
-            harmony.Patch(AccessTools.Method(typeof(TargetComp), "innerSelectTarget"), postfix: new HarmonyMethod(typeof(TargetAssistBridge), nameof(ProbeInner)));
-        }
-        catch (Exception e)
-        {
-            StickerCache.Diag("target-probe: call hooks failed: " + e.Message + (char)10);
-        }
-    }
-
-    static float _keyAt = -100f;
-    static readonly HashSet<string> InnerSeen = new();
-
-    // the arguments of the choosing function (a text, a number, a flag): every distinct set once, with whether it came just after the game's lock or change key or just after a clear
-    static void ProbeInner(object[] __args, bool __result)
-    {
-        var now = Time.realtimeSinceStartup;
-        var text = new StringBuilder();
-        foreach (var arg in __args)
-        {
-            if (text.Length > 0) text.Append(", ");
-            text.Append(arg == null ? "null" : arg is string ? "\"" + arg + "\"" : arg.ToString());
-        }
-
-        var when = now - _keyAt < 0.5f ? "right after Tab/wheel click" : now - _clearedAt < 1f ? "near a clear" : "otherwise";
-        var line = $"innerSelectTarget({text}) = {__result}; {when}";
-        if (InnerSeen.Count < 60 && InnerSeen.Add(line)) StickerCache.Diag("target-probe: args " + line + (char)10);
-        if (now - _keyAt < 0.5f) StickerCache.Diag($"target-probe: t={now:0.00}s the choosing function ran right after Tab/wheel click: ({text}) = {__result}" + (char)10);
-    }
-
-    static void ProbeCall(MethodBase __originalMethod)
-    {
-        var now = Time.realtimeSinceStartup;
-        var name = __originalMethod.Name;
-        if (name == "innerSelectTarget" && now - _clearedAt > 1f) return;
-        var player = Manager()?.PlayerEnt;
-        var comp = player?.TargetComp;
-        if (comp == null) return;
-        var target = ZBattleUtils.GetTarget(player);
-        StickerCache.Diag($"target-probe: t={now:0.00}s game calls {name}; target now {(target == null ? 0 : target.Uuid)}; curStDelta {comp.curStDelta_:0.000}; checkEnd {comp.checkEndTime_}; {(now - _clearedAt < 5f ? (now - _clearedAt).ToString("0.00") + " s after the target was cleared" : "not near a clear")}\n");
-    }
-
-    // The moment the game's lock lets go while the target stays: what was true then (the distance to the target as the game measures it from the same positions this agent uses,
-    // the distances at which the game lets go of a lock, whether a ray from the player to it is blocked, whether the player attacks, how long ago this plugin set the target).
-    static void ProbeLock(PlayerEnt player, ZEntity target, float now)
-    {
-        var lockNow = PureEntityAttrPlayerTargetExtensions.GetAttrIsLock(player);
-        var uuid = target == null ? 0L : target.Uuid;
-        if (_lockWas && !lockNow && uuid != 0 && uuid == _lockUuid)
-        {
-            var comp = player.TargetComp;
-            var meters = (ZBattleUtils.GetTargetPos(uuid, 0, false) - ZBattleUtils.GetTargetPos(player.Uuid, 0, false)).magnitude;
-            var manager = Manager();
-            var boss = manager != null && manager.BossDict != null && manager.BossDict.ContainsKey(uuid);
-            var ray = "?";
-            try
-            {
-                ray = comp.checkTargetCollideRayCast(target).ToString();
-            }
-            catch (Exception)
-            {
-            }
-
-            StickerCache.Diag($"target-probe: t={now:0.00}s the game's lock let go of {uuid} (it stays the target): {meters:0.0} m away ({(boss ? "boss" : "monster")}); the game lets go of a lock at {Math.Sqrt(comp.sqrLockCancelRange_):0.#}/{Math.Sqrt(comp.sqrLargeLockCancelRange_):0.#} m and of a selection at {Math.Sqrt(comp.sqrSelectCancelRange_):0.#}/{Math.Sqrt(comp.sqrLargeSelectCancelRange_):0.#} m; ray blocked {ray}; {now - _retargetAt:0.00} s after our retarget; {(now - _lastAttack < 0.3f ? "attacking" : "not attacking")}" + (char)10);
-        }
-
-        _lockWas = lockNow;
-        _lockUuid = lockNow ? uuid : 0;
-    }
-
-    static void ProbeTick()
-    {
-        if (!_lockChecked && _retargetUuid != 0 && Time.realtimeSinceStartup - _retargetAt >= 0.25f)
-        {
-            _lockChecked = true;
-            try
-            {
-                var p = Manager()?.PlayerEnt;
-                var t = p == null ? null : ZBattleUtils.GetTarget(p);
-                StickerCache.Diag($"target: 0.25 s after the retarget of {_retargetUuid}: the game's lock state {(p == null ? "?" : PureEntityAttrPlayerTargetExtensions.GetAttrIsLock(p).ToString())}; its target {(t == null ? 0 : t.Uuid)}" + (char)10);
-            }
-            catch (Exception)
-            {
-            }
-        }
-
-        if (Input.GetKeyDown(KeyCode.Tab) || Input.GetKeyDown(KeyCode.Mouse2)) _keyAt = Time.realtimeSinceStartup;
-        if (!_callsPatched) ProbePatchCalls();
-        var comp = Manager()?.PlayerEnt?.TargetComp;
-        if (comp == null) return;
-        var target = ZBattleUtils.GetTarget(Manager().PlayerEnt);
-        var uuid = target == null ? 0L : target.Uuid;
-        var add = comp.additionalWeightEndTime_;
-        var now = Time.realtimeSinceStartup;
-        ProbeLock(Manager().PlayerEnt, target, now);
-        if (add != _probeAdd && add != 0)
-        {
-            if (!_probeAttacking)
-            {
-                StickerCache.Diag($"target-probe: t={now:0.00}s addition-weight window OPENED (target {uuid})\n");
-                _probeAttacking = true;
-            }
-
-            _probeLastAdvance = now;
-        }
-        else if (_probeAttacking && now - _probeLastAdvance > 0.15f)
-        {
-            StickerCache.Diag($"target-probe: t={now:0.00}s addition-weight window STOPPED advancing (last advance at {_probeLastAdvance:0.00}s, target {uuid})\n");
-            _probeAttacking = false;
-        }
-
-        _probeAdd = add;
-        if (uuid != _probeTarget)
-        {
-            if (uuid == 0 && _probeTarget > 0) _clearedAt = now;
-            if (_probeTarget != -1)
-                StickerCache.Diag($"target-probe: t={now:0.00}s target {_probeTarget} -> {uuid} by {(_probePluginMove ? "this plugin" : "the game or the player")}{(uuid == 0 && now - _retargetAt < 2f ? $" ({now - _retargetAt:0.00} s after our own retarget)" : "")}; {(_probeAttacking ? "inside the window (advancing)" : $"{now - _probeLastAdvance:0.00} s after the last advance")}\n");
-            _probeTarget = uuid;
-            _probePluginMove = false;
-        }
-    }
-#endif
-
-#if DEV_TOOLS
-    // development build only: what the checks cost (time and managed allocations per call), written to the diag file every 5 seconds
-    sealed class Cost
-    {
-        public int Calls;
-        public double Ms, MaxMs;
-        public long Bytes;
-    }
-
-    static readonly Cost CostFix = new(), CostRanges = new(), CostReport = new();
-    static int _scanned, _inRange, _scanSum, _rangeSum, _scanCalls;
-    static float _nextCostLog;
-
-    static void Measure(Cost cost, Action action)
-    {
-        var bytes = GC.GetAllocatedBytesForCurrentThread();
-        var watch = Stopwatch.StartNew();
-        action();
-        watch.Stop();
-        var ms = watch.Elapsed.TotalMilliseconds;
-        cost.Calls++;
-        cost.Ms += ms;
-        if (ms > cost.MaxMs) cost.MaxMs = ms;
-        cost.Bytes += GC.GetAllocatedBytesForCurrentThread() - bytes;
-    }
-
-    static string Line(string name, Cost cost) => cost.Calls == 0 ? "" : $"{name}: {cost.Calls} calls, avg {cost.Ms / cost.Calls:0.000} ms, max {cost.MaxMs:0.000} ms, {cost.Bytes / cost.Calls} bytes/call; ";
-
-    static void LogCost()
-    {
-        if (Time.realtimeSinceStartup < _nextCostLog) return;
-        _nextCostLog = Time.realtimeSinceStartup + 5f;
-        var text = Line("centre-fix", CostFix) + Line("ranges", CostRanges) + Line("report", CostReport);
-        if (text.Length == 0) return;
-        StickerCache.Diag($"target: cost over 5 s - {text}enemies in the area avg {(_scanCalls == 0 ? 0 : _scanSum / _scanCalls)}, in reach avg {(_scanCalls == 0 ? 0 : _rangeSum / _scanCalls)}" + (char)10);
-        foreach (var cost in new[] { CostFix, CostRanges, CostReport }) { cost.Calls = 0; cost.Ms = 0; cost.MaxMs = 0; cost.Bytes = 0; }
-        _scanSum = _rangeSum = _scanCalls = 0;
-    }
-#endif
+    // development build only: implemented in TargetAssistBridge.Dev.cs (the calls are removed from a release build)
+    static partial void ProbeTick();
+    static partial void LogCost();
+    static partial void LogFlags(Enemy enemy, string name, long hp, long maxHp);
+    static partial void LogSameNames(List<Enemy> shown, Dictionary<long, (string Name, int Level, long Hp, long MaxHp, long Break, long MaxBreak)> details);
+    static partial void DevScanned();
+    static partial void DevScanReset();
+    static partial void DevScanSum(int count);
+    static partial void DevNameless(int monsterId, bool nameless);
+    static partial void DevVerify();
+    static partial void DevRetarget(TargetComp comp, long uuid, bool locked);
+    static partial void DevBlocked();
+    static partial void DevPatchCancelKey(Harmony harmony);
+    static partial void DevLockInput(InputActionEventArgs __0, ZEntity target, Enemy best);
+    static partial void DevAttack(string by);
+    static partial void DevUnseen(long current, Enemy pick);
+    static partial void DevKept(Enemy now, Enemy best, int inDetect, int inRelease);
 
     /// <summary>One distance of the game (squared meters) that this plugin raised: what it set (0: none set; a value that differs from it is the game's own) and the game's own, to put back.</summary>
     sealed class Reach
@@ -310,9 +138,7 @@ static class TargetAssistBridge
 
             }
 
-#if DEV_TOOLS
             ProbeTick();
-#endif
             UpdateAim();
             if ((_centerFix || _areaSelect)) TrackAttack();
             if (_switchOnKill && Application.isFocused) WatchKill();
@@ -327,15 +153,7 @@ static class TargetAssistBridge
 #endif
             }
 
-#if DEV_TOOLS
-            if (_verifyAt > 0f && Time.realtimeSinceStartup >= _verifyAt)
-            {
-                _verifyAt = 0f;
-                var held = Manager()?.PlayerEnt;
-                var target = held == null ? null : ZBattleUtils.GetTarget(held);
-                StickerCache.Diag($"target: 1.5s after the correction the game targets {(target == null ? "none" : target.Uuid.ToString())} (picked {_verifyUuid}) => {(target != null && target.Uuid == _verifyUuid ? "HELD" : "LOST")}\n");
-            }
-#endif
+            DevVerify();
             if (_showList && Time.realtimeSinceStartup >= _nextList)
             {
                 _nextList = Time.realtimeSinceStartup + ListEvery;
@@ -346,9 +164,7 @@ static class TargetAssistBridge
 #endif
             }
 
-#if DEV_TOOLS
             LogCost();
-#endif
         }
         catch (Exception e)
         {
@@ -411,9 +227,7 @@ static class TargetAssistBridge
             var reach = (meters >= 0f ? meters : _areaSelect ? _detectDistance : own) * (meters >= 0f ? meters : _areaSelect ? _detectDistance : own);
             foreach (var pair in dict)
             {
-#if DEV_TOOLS
-                _scanned++;
-#endif
+                DevScanned();
                 var entity = pair.Value;
                 if (entity == null || entity.EntityState != EEntityState.ERunning || KnownDead(pair.Key) || !taken.Add(pair.Key)) continue; // an enemy is listed once, also when the game keeps it in both lists; // gone or going, or a corpse (the game keeps a dead monster's state at ERunning for a while)
                 if (IsNameless(entity.BaseId)) continue; // a monster with no name in the game's monster table is not one of the fight (an invisible helper, a trigger): it is not on the map for the player
@@ -428,17 +242,11 @@ static class TargetAssistBridge
             }
         }
 
-#if DEV_TOOLS
-        _scanned = 0;
-#endif
+        DevScanReset();
         // the game's own target lists are only filled for the moment of its own choice, so the enemies of the area are taken: monsters, and bosses with their own distance
         Take(manager.MonsterDict, GameMonsterReach);
         Take(manager.BossDict, GameBossReach);
-#if DEV_TOOLS
-        _scanSum += _scanned;
-        _rangeSum += enemies.Count;
-        _scanCalls++;
-#endif
+        DevScanSum(enemies.Count);
         return enemies;
     }
 
@@ -468,9 +276,7 @@ return '0'
             if (answer != "0" && answer != "1") return false; // not known yet: asked again at the next look
             var nameless = answer == "0";
             NamelessMonsters[monsterId] = nameless;
-#if DEV_TOOLS
-            if (nameless) StickerCache.Diag($"target: monster {monsterId} has no name in the monster table: left out of the enemies{(char)10}");
-#endif
+            DevNameless(monsterId, nameless);
             return nameless;
         }
         catch (Exception)
@@ -522,44 +328,6 @@ return tostring(math.floor(v))
             return false; // the game's Lua is not ready
         }
     }
-
-#if DEV_TOOLS
-    static readonly HashSet<long> Flagged = new();
-
-    /// <summary>
-    /// Development log, once per enemy: what the game says about an enemy that is listed (is it in the view, in the player's scene dimension, a body part of another monster, being destroyed, in a cutscene, a summon, has it a model),
-    /// to tell the listed enemies that are not really on the map from the real ones.
-    /// </summary>
-    static void LogFlags(Enemy enemy, string name, long hp, long maxHp)
-    {
-        if (Flagged.Count > 400) Flagged.Clear();
-        if (!Flagged.Add(enemy.Uuid)) return;
-        try
-        {
-            var manager = Manager();
-            ZEntity entity = null;
-            if (manager?.MonsterDict == null || !manager.MonsterDict.TryGetValue(enemy.Uuid, out entity))
-                if (manager?.BossDict != null) manager.BossDict.TryGetValue(enemy.Uuid, out entity);
-            if (entity == null) return;
-            string Read(Func<object> get)
-            {
-                try
-                {
-                    return Convert.ToString(get(), CultureInfo.InvariantCulture);
-                }
-                catch (Exception)
-                {
-                    return "?";
-                }
-            }
-
-            StickerCache.Diag($"target-flags: {enemy.Uuid} {name} base {Read(() => entity.BaseId)} model {Read(() => entity.ModelId)} hp {hp}/{maxHp} {enemy.Meters:0.0}m onScreen {enemy.OnScreen} | inView {Read(() => entity.IsInView)} sameDimension {Read(() => entity.IsSameSceneDimension)} bodyPart {Read(() => entity.IsBodyPart)} destroying {Read(() => entity.IsDestroying)} cutscene {Read(() => entity.InCutscene)} summon {Read(() => entity.IsSummon)} static {Read(() => entity.IsStatic)} noModel {Read(() => entity.Model == null)} type {Read(() => entity.EntType)} source {Read(() => entity.SourceType)}{(char)10}");
-        }
-        catch (Exception)
-        {
-        }
-    }
-#endif
 
     /// <summary>The nearest enemy (within the pixels given) that is alive: a dead one found on the way is taken out of the list and the next one is tried.</summary>
     static Enemy Alive(List<Enemy> enemies, float within = float.MaxValue)
@@ -658,39 +426,7 @@ return tostring(math.floor(v))
         comp.ForceSetTarget(uuid);
         var locked = comp.LockTargetOrCancel();
         _prevTarget = uuid; // what this plugin set: a change of the target that the watch sees from here on is not its own
-#if DEV_TOOLS
-        // what the game says right after the calls: what the lock call returned, the target it has now, and whether a ray from the player to it is blocked (the game cancels such a target)
-        var player = Manager()?.PlayerEnt;
-        var now = player == null ? null : ZBattleUtils.GetTarget(player);
-        var ray = "?";
-        try
-        {
-            if (now != null) ray = comp.checkTargetCollideRayCast(now).ToString();
-        }
-        catch (Exception)
-        {
-        }
-
-        _retargetAt = Time.realtimeSinceStartup;
-        var lockNow = "?";
-        try
-        {
-            if (player != null) lockNow = PureEntityAttrPlayerTargetExtensions.GetAttrIsLock(player).ToString();
-        }
-        catch (Exception)
-        {
-        }
-
-        _retargetUuid = uuid;
-        _lockChecked = false;
-        var retMeters = player == null ? -1f : (ZBattleUtils.GetTargetPos(uuid, 0, false) - ZBattleUtils.GetTargetPos(player.Uuid, 0, false)).magnitude;
-        StickerCache.Diag($"target: retarget {uuid}: the lock call returned {locked}; the game's lock state right after: {lockNow}; the game's target now {(now == null ? 0 : now.Uuid)}; {retMeters:0.0} m away; ray blocked {ray}\n");
-#endif
-#if DEV_TOOLS
-        _verifyUuid = uuid;
-        _probePluginMove = true;
-        _verifyAt = Time.realtimeSinceStartup + 1.5f;
-#endif
+        DevRetarget(comp, uuid, locked);
     }
 
     /// <summary>
@@ -706,6 +442,20 @@ return tostring(math.floor(v))
         var current = ZBattleUtils.GetTarget(player);
         var now = current == null ? null : kept.Find(e => e.Uuid == current.Uuid);
         var acquireRange = _areaSelect ? ScreenPx(_acquirePx) : float.MaxValue; // a new target is taken from inside the acquire area when the areas are on
+        var resting = Time.realtimeSinceStartup - _lastAttack >= _holdTime; // false while the player attacks (or stopped less than the chosen time ago): the target is kept
+        if (now == null && current != null && _centerFix && resting)
+        {
+            // the game holds a target this look does not see (farther than the release distance by this look's measure, a corpse, or not one of the listed enemies): it is not near the aim
+            // point, so the centre correction takes the enemy nearest to it (before, nothing was done and the target stayed until the game let go of it)
+            var pick = Alive(enemies);
+            DevUnseen(current.Uuid, pick);
+            if (pick != null && pick.Uuid != current.Uuid)
+            {
+                Retarget(comp, pick.Uuid);
+                return;
+            }
+        }
+
         if (now == null)
         {
             // no target in reach: it is gone when there was one a moment ago
@@ -743,7 +493,6 @@ return tostring(math.floor(v))
 
         _prevTarget = current.Uuid;
         _killFired = false;
-        var resting = Time.realtimeSinceStartup - _lastAttack >= _holdTime; // false while the player attacks (or stopped less than the chosen time ago): the target is kept
         if (_areaSelect && resting && (!now.OnScreen || now.Center > ScreenPx(_releasePx)))
         {
             // the target is outside the release area (or off the screen) and the hold time is over: it is let go
@@ -756,6 +505,7 @@ return tostring(math.floor(v))
 
         if (!_centerFix || !resting) return;
         var best = Nearest(enemies);
+        DevKept(now, best, enemies.Count, kept.Count);
         if (best == null || current.Uuid == best.Uuid || (now.OnScreen && now.Center <= best.Center + _switchMargin)) return;
         best = Alive(enemies); // only an enemy that is about to be taken is asked for its health
         if (best == null || current.Uuid == best.Uuid || (now.OnScreen && now.Center <= best.Center + _switchMargin)) return;
@@ -764,9 +514,6 @@ return tostring(math.floor(v))
     }
 
     static bool _blockPatched;
-#if DEV_TOOLS
-    static int _blocked;
-#endif
 
     /// <summary>
     /// The game chooses a target by itself with TargetComp.innerSelectTarget(text, number, flag): the call whose flag is true is its own choosing (every 0.3 s, and the one that picks a
@@ -803,9 +550,7 @@ return tostring(math.floor(v))
         // development build); a skill's call carries its own name and number
         if (!__2 && !(__0 == null && __1 == 0 && Time.realtimeSinceStartup - _lockKeyAt > 0.3f)) return true;
         __result = false;
-#if DEV_TOOLS
-        if (++_blocked % 25 == 1) StickerCache.Diag($"target: the game's own choice was skipped ({_blocked} so far)\n"); // development build only
-#endif
+        DevBlocked();
         return false;
     }
 
@@ -823,19 +568,13 @@ return tostring(math.floor(v))
         {
             var harmony = new Harmony("staroverlay.targetlockkey");
             harmony.Patch(AccessTools.Method(typeof(PlayerInputController), "processLockTarget"), prefix: new HarmonyMethod(typeof(TargetAssistBridge), nameof(BeforeLockKey)), postfix: new HarmonyMethod(typeof(TargetAssistBridge), nameof(AfterLockKey)));
-#if DEV_TOOLS
-            harmony.Patch(AccessTools.Method(typeof(PlayerInputController), "processCancelLockTarget"), postfix: new HarmonyMethod(typeof(TargetAssistBridge), nameof(AfterCancelKey)));
-#endif
+            DevPatchCancelKey(harmony);
         }
         catch (Exception e)
         {
             Plugin.L.LogWarning("targeting: lock key hook failed: " + e.Message);
         }
     }
-
-#if DEV_TOOLS
-    static void AfterCancelKey(InputActionEventArgs __0) => StickerCache.Diag($"target: game cancel-lock input (action {(__0 == null ? 0 : __0.ActionId)})\n");
-#endif
 
     /// <summary>
     /// After the game handled its lock key: when it has locked a target (there is one now), the enemy nearest to the aim point (one that is alive) is locked instead, at once, whatever
@@ -854,9 +593,7 @@ return tostring(math.floor(v))
             _lastAttack = Time.realtimeSinceStartup;
             var enemies = Gather(out _, out _);
             var best = Alive(enemies); // a corpse is not locked
-#if DEV_TOOLS
-            StickerCache.Diag($"target: game lock input (action {(__0 == null ? 0 : __0.ActionId)}): the game locked {target.Uuid}, nearest to the aim point {(best == null ? "none" : best.Uuid.ToString())}\n");
-#endif
+            DevLockInput(__0, target, best);
             if (best == null || best.Uuid == target.Uuid) return;
             Retarget(comp, best.Uuid);
         }
@@ -881,9 +618,6 @@ return tostring(math.floor(v))
     }
 
     static int _attackSlot;
-#if DEV_TOOLS
-    static bool _attackShown;
-#endif
 
     /// <summary>
     /// Every frame while the centre correction is on: whether the player attacks right now, from the game's skill input (one read of three values): an attack button is held
@@ -916,14 +650,7 @@ return tostring(math.floor(v))
         }
 
         if (by.Length > 0) _lastAttack = Time.realtimeSinceStartup;
-#if DEV_TOOLS
-        var attacking = Time.realtimeSinceStartup - _lastAttack < _holdTime;
-        if (attacking != _attackShown)
-        {
-            _attackShown = attacking;
-            StickerCache.Diag($"target: attack {(attacking ? "STARTED via " + by : "hold time over")} (hold {_holdTime:0.0} s)\n");
-        }
-#endif
+        DevAttack(by);
     }
 
     /// <summary>
@@ -964,29 +691,6 @@ return tostring(math.floor(v))
         return true;
     }
 
-#if DEV_TOOLS
-    static string _lastSameNames = "";
-
-    /// <summary>Development build: when two listed enemies have the same name, their ids, the list of the game that holds each one and their distances are logged (once per change).</summary>
-    static void LogSameNames(List<Enemy> shown, Dictionary<long, (string Name, int Level, long Hp, long MaxHp, long Break, long MaxBreak)> details)
-    {
-        var manager = Manager();
-        var text = new StringBuilder();
-        foreach (var group in shown.Where(e => details.ContainsKey(e.Uuid)).GroupBy(e => details[e.Uuid].Name).Where(g => g.Count() > 1))
-        {
-            text.Append(group.Key).Append(':');
-            foreach (var e in group)
-                text.Append(' ').Append(e.Uuid).Append(manager != null && manager.BossDict != null && manager.BossDict.ContainsKey(e.Uuid) ? "(boss list" : "(monster list").Append(manager != null && manager.MonsterDict != null && manager.MonsterDict.ContainsKey(e.Uuid) && manager.BossDict != null && manager.BossDict.ContainsKey(e.Uuid) ? " and monster list" : "").Append(", hp ").Append(details[e.Uuid].Hp).Append('/').Append(details[e.Uuid].MaxHp).Append(", ").Append(e.Meters.ToString("0.0")).Append(" m)");
-            text.Append(" | ");
-        }
-
-        var now = text.ToString();
-        if (now.Length == 0 || now == _lastSameNames) return;
-        _lastSameNames = now;
-        StickerCache.Diag("target: the same name is listed twice: " + now + ""+"\n");
-    }
-#endif
-
     /// <summary>Tells the service which enemies there are (only when the list changed).</summary>
     static void Report()
     {
@@ -1001,16 +705,12 @@ return tostring(math.floor(v))
             shown.Sort((a, b) => a.Kind != b.Kind ? b.Kind.CompareTo(a.Kind) : a.OnScreen != b.OnScreen ? (a.OnScreen ? -1 : 1) : a.OnScreen ? a.Center.CompareTo(b.Center) : a.Meters.CompareTo(b.Meters));
             if (shown.Count > MaxReported) shown.RemoveRange(MaxReported, shown.Count - MaxReported);
             var details = Details(shown);
-#if DEV_TOOLS
             LogSameNames(shown, details);
-#endif
             var sb = new StringBuilder();
             foreach (var enemy in shown)
             {
                 if (!details.TryGetValue(enemy.Uuid, out var info)) info = ("몬스터", 0, 0L, 0L, 0L, 0L);
-#if DEV_TOOLS
                 LogFlags(enemy, info.Name, info.Hp, info.MaxHp);
-#endif
                 if (info.MaxHp > 0 && info.Hp == 0)
                 {
                     MarkDead(enemy.Uuid); // a corpse: not listed, and left out of the choices for a moment

@@ -54,8 +54,12 @@ public sealed class AirSkillModel(Func<string, string?> read, Action<string, str
     /// <summary>The skill numbers (every form of each skill) played in their sky form also on the ground.</summary>
     public IReadOnlyList<int> SkyIds() => IdsOf(false);
 
-    /// <summary>The skill numbers (every form of each skill) played in their ground form also in the air.</summary>
-    public IReadOnlyList<int> GroundIds() => IdsOf(true);
+    /// <summary>The skill numbers (every form of each skill) played in their ground form also in the air (without those of a family that is also played in its sky form).</summary>
+    public IReadOnlyList<int> GroundIds()
+    {
+        var sky = SkyIds(); // a skill of a family that is on both lists keeps its sky form (the agent already took the air list first)
+        return IdsOf(true).Where(id => !sky.Contains(id)).ToArray();
+    }
 
     private static string Picture(int id)
     {

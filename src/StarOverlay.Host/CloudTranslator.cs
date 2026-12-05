@@ -109,7 +109,7 @@ internal static class CloudTranslator
             try
             {
                 using var timeout = new CancellationTokenSource(RequestTimeout);
-                // the line inside <chat> markers; the user's prompt followed by the fixed "translate only, in Korean" instruction (the same for every translator)
+                // the line inside <chat> markers; the user's prompt as written, nothing added (the same for every translator)
                 var answer = await client.Translate(TranslationText.Wrap(text), TranslationText.SystemPrompt(TranslationPrompt.Current), timeout.Token);
                 if (!client.Backend.SignIn) client.Backend.Report(CloudState.Registered); // the key works
                 else if (client.Backend.Current != CloudState.None) client.Backend.Report(CloudState.None); // signed in and working: "로그인됨"

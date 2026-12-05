@@ -55,12 +55,12 @@ public static class CommandAction
     public const string Toggle = "toggle";      // key = setting key, value = on, hidden (header hidden) or off (true/false also work)
     public const string Move = "move";          // x, y
     public const string Resize = "resize";      // w, h
-    public const string Pin = "pin";            // value = true/false
     public const string Opacity = "opacity";    // value = 20..100
     public const string Collapse = "collapse";  // value = true/false
     public const string Plugin = "plugin";      // window "root": key = plugin id, value = true/false
     public const string Settings = "settings";  // open the service's settings / record window for the window's plugin
     public const string SkillPressed = "skill-pressed"; // agent: key = the game skill id that was just pressed (candidates of the "연속 입력" plugin)
+    public const string PlayerSpec = "player-spec"; // agent: key = "<professionId>:<talentId>" of the player's own class and spec (the service's PlayerSpec, for the plugins' auto presets)
     public const string Prompt = "prompt";      // open the translation prompt window of the service
     public const string Set = "set";            // key, value: numbers (clamped to the setting range), choices, or the default value
     public const string Records = "records";    // ask for the window's fight record list
@@ -138,6 +138,15 @@ public static class StateKey
 
     /// <summary><see cref="PartyDto"/>: "파티 가입".</summary>
     public const string Party = "party";
+
+    /// <summary><see cref="DevLogDto"/>: development build only, whether the agent writes its development logs (only while the packet viewer is on).</summary>
+    public const string DevLog = "devlog";
+}
+
+/// <summary>Development build only: whether the development logs are written (the packet viewer plugin is on).</summary>
+public sealed class DevLogDto
+{
+    public bool Active { get; set; }
 }
 
 /// <summary>The whole state of one plugin part inside the game: <see cref="Key"/> (<see cref="StateKey"/>) and the state as JSON (<see cref="ProtocolJson.State{T}"/> / <see cref="ProtocolJson.ReadState{T}"/>).</summary>
@@ -289,11 +298,9 @@ public sealed class LayoutDto
 
     public int Opacity { get; set; } = 90;
 
-    public bool Pinned { get; set; }
-
     public bool Collapsed { get; set; }
 
-    /// <summary>The title and the buttons of the window are hidden (only its content is drawn, and clicks go through to the game).</summary>
+    /// <summary>The title and the buttons of the window are hidden (only its content is drawn).</summary>
     public bool HeaderHidden { get; set; }
 
     /// <summary>The window is not drawn at all (state "숨김" of the system window): the plugin stays loaded and keeps working.</summary>
@@ -302,7 +309,7 @@ public sealed class LayoutDto
     /// <summary>Chat windows: which channels are shown, one bit each (local, world, guild, whisper, party, newbie). All on = 63.</summary>
     public int Channels { get; set; } = 63;
 
-    public LayoutDto Copy() => new() { X = X, Y = Y, W = W, H = H, Opacity = Opacity, Pinned = Pinned, Collapsed = Collapsed, HeaderHidden = HeaderHidden, WindowHidden = WindowHidden, Channels = Channels };
+    public LayoutDto Copy() => new() { X = X, Y = Y, W = W, H = H, Opacity = Opacity, Collapsed = Collapsed, HeaderHidden = HeaderHidden, WindowHidden = WindowHidden, Channels = Channels };
 }
 
 public sealed class WindowDto
@@ -466,6 +473,12 @@ public sealed class EditFieldDto
 
     /// <summary>The field is a number with ▼ / ▲ beside it (they send "field:&lt;name&gt;:down" / "field:&lt;name&gt;:up").</summary>
     public bool Stepper { get; set; }
+
+    /// <summary>How many places of a row with a name the field covers (1: one place).</summary>
+    public int Span { get; set; } = 1;
+
+    /// <summary>A picture before the caption of the button or chip ("tex:..." / "file:..."); empty: none.</summary>
+    public string Image { get; set; } = "";
 }
 
 public sealed class EditChoiceDto
@@ -497,6 +510,12 @@ public sealed class EditRowDto
     public string Image { get; set; } = "";
 
     public List<EditFieldDto> Fields { get; set; } = [];
+
+    /// <summary>The on/off switch of the row left of its delete button: 0 none, 1 on, 2 off (kept but not used; the row is drawn dimmed). Pressing it sends the op "toggle".</summary>
+    public int Switch { get; set; }
+
+    /// <summary>The row belongs to the row above it (drawn moved in under it, without arrows of its own).</summary>
+    public bool Child { get; set; }
 }
 
 public sealed class CandidateDto

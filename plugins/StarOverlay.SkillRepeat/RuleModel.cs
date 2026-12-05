@@ -29,6 +29,10 @@ public sealed class RuleModel(Func<string, string?> read, Action<string, string>
         public int A { get; set; }
 
         public List<int> As { get; set; } = [];
+
+        /// <summary>Switched off in the editor: kept, but not given to the agent.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Off { get; set; }
     }
 
     private readonly object _lock = new();
@@ -94,11 +98,23 @@ public sealed class RuleModel(Func<string, string?> read, Action<string, string>
         return seen().Select(SkillBook.FamilyOf).Where(id => id != family).Concat(item.As).Distinct().ToList();
     }
 
+    /// <summary>The skills a condition skill D can be: every differently named form of the skills used (D is one skill number, so the forms are told apart), in the order of the list.</summary>
+    internal static IEnumerable<int> Forms(IEnumerable<int> usedForms) =>
+        usedForms.Where(id => id > 0).SelectMany(form => RepeatModel.NamedForms(SkillBook.FamilyOf(form), form)).Distinct();
+
+    /// <summary>A choice for a skill A (a whole skill: all its forms are meant): its key is the family, its name all the names of the forms ("질풍 찌르기/공중 반격"), its picture that of the form used.</summary>
+    internal static EditChoiceView FamilyChoice(int family, IEnumerable<int> usedForms, bool on, string group = "")
+    {
+        var form = usedForms.FirstOrDefault(id => SkillBook.FamilyOf(id) == family);
+        if (form <= 0) form = family;
+        return new EditChoiceView(family.ToString(CultureInfo.InvariantCulture), RepeatModel.FamilyName(family, form), Picture(form), on, group);
+    }
+
     /// <summary>What the agent is given: "D:a1,a2,..." for each rule that has a skill A (all the ids of the families of its skills).</summary>
     public IReadOnlyList<string> Active()
     {
         lock (_lock)
-            return Load().Where(item => item.As.Count > 0).Select(item => item.D.ToString(CultureInfo.InvariantCulture) + ":" + Families(item.As)).ToArray();
+            return Load().Where(item => !item.Off && item.As.Count > 0).Select(item => item.D.ToString(CultureInfo.InvariantCulture) + ":" + Families(item.As)).ToArray();
     }
 
     /// <summary>"a1,a2,...": every id of the families of the skills, each once, in order.</summary>
@@ -106,6 +122,36 @@ public sealed class RuleModel(Func<string, string?> read, Action<string, string>
         string.Join(",", skills.SelectMany(a => SkillBook.MembersOf(a).Append(a)).Distinct().OrderBy(id => id).Select(id => id.ToString(CultureInfo.InvariantCulture)));
 
     internal static string NameOf(int id) => SkillBook.NameOf(id) + " (" + id.ToString(CultureInfo.InvariantCulture) + ")";
+
+    /// <summary>The Korean particle after a word: <paramref name="closed"/> after a final consonant ("을", "이"), else <paramref name="open"/> ("를", "가"); both "을(를)" after a word that does not end in Hangul.</summary>
+    internal static string Particle(string word, string closed, string open)
+    {
+        var last = word.TrimEnd().LastOrDefault();
+        if (last < '가' || last > '힣') return closed + "(" + open + ")";
+        return (last - '가') % 28 != 0 ? closed : open;
+    }
+
+    /// <summary>The skills as the name on a button: "공중 반격", "공중 반격 외 2개" (the whole name: the editor draws a long caption smaller instead of cutting it). The particle is apart, in the text after it.</summary>
+    internal static string SkillsName(IReadOnlyList<string> names) =>
+        names.Count == 0 ? "" : names.Count == 1 ? names[0] : names[0] + " 외 " + (names.Count - 1).ToString(CultureInfo.InvariantCulture) + "개";
+
+    /// <summary>The text after a name (or a button): its particle by the last sound and the rest ("을 눌렀을 때"); with no name yet the particle is "을(를)" (nothing to ask the sound of).</summary>
+    internal static string After(string name, string closed, string open, string rest) =>
+        (name.Length == 0 ? closed + "(" + open + ")" : Particle(name, closed, open)) + rest;
+
+    /// <summary>The name of a skill A (a family) in a sentence: the name of the form the player uses.</summary>
+    internal static string FormName(int family, IEnumerable<int> usedForms)
+    {
+        var form = usedForms.FirstOrDefault(id => SkillBook.FamilyOf(id) == family);
+        return SkillBook.NameOf(form > 0 ? form : family);
+    }
+
+    /// <summary>The picture of a skill A (a family) in a sentence: that of the form <see cref="FormName"/> names.</summary>
+    internal static string FormPicture(int family, IEnumerable<int> usedForms)
+    {
+        var form = usedForms.FirstOrDefault(id => SkillBook.FamilyOf(id) == family);
+        return Picture(form > 0 ? form : family);
+    }
 
     internal static string Picture(int id)
     {
@@ -118,9 +164,22 @@ public sealed class RuleModel(Func<string, string?> read, Action<string, string>
     {
         lock (_lock)
         {
-            return Load().Select(item => new EditRowView(item.D.ToString(CultureInfo.InvariantCulture), NameOf(item.D), Picture(item.D),
-                [new EditFieldView("choices", "누르면", item.As.Count > 0 ? item.As.Count.ToString(CultureInfo.InvariantCulture) + "개" : "없음", false)],
-                Choices(item).Select(id => new EditChoiceView(id.ToString(CultureInfo.InvariantCulture), NameOf(id), Picture(id), item.As.Contains(id))).ToArray())).ToArray();
+            // the row reads as a sentence: "[공중 반격 ▼]을 눌렀을 때 {팔콘 토스・극}이 나갑니다" ([] a button, {} the name box, the rest plain text; no row name: the editor lays the pieces from the left)
+            var used = seen();
+            return Load().Select(item =>
+            {
+                var pressName = SkillsName(item.As.Select(a => FormName(a, used)).ToList());
+                var press = pressName.Length == 0 ? "스킬 선택" : pressName;
+                var name = SkillBook.NameOf(item.D);
+                return new EditRowView(item.D.ToString(CultureInfo.InvariantCulture), "", "", // no picture of the row: each name has its own
+                    [
+                        new EditFieldView("choices", "", press, false) { Image = item.As.Count > 0 ? FormPicture(item.As[0], used) : "" },
+                        new EditFieldView("text", "", After(pressName, "을", "를", " 눌렀을 때"), false),
+                        new EditFieldView("chip", "", name, false) { Image = Picture(item.D) },
+                        new EditFieldView("text2", "", After(name, "이", "가", " 나갑니다"), false),
+                    ],
+                    Choices(item).Select(id => FamilyChoice(id, used, item.As.Contains(id))).ToArray()) { On = !item.Off };
+            }).ToArray();
         }
     }
 
@@ -129,7 +188,7 @@ public sealed class RuleModel(Func<string, string?> read, Action<string, string>
     {
         List<int> known;
         lock (_lock) known = Load().Select(item => item.D).ToList();
-        return seen().Where(id => !known.Contains(id))
+        return Forms(seen()).Where(id => !known.Contains(id))
             .Select(id => new EditCandidateView(id.ToString(CultureInfo.InvariantCulture), SkillBook.NameOf(id), Picture(id), "")).ToArray();
     }
 
@@ -154,6 +213,9 @@ public sealed class RuleModel(Func<string, string?> read, Action<string, string>
                     break;
                 case "down" when index >= 0 && index < items.Count - 1:
                     (items[index + 1], items[index]) = (items[index], items[index + 1]);
+                    break;
+                case "toggle" when index >= 0: // the switch of the row: off keeps the rule without using it
+                    items[index].Off = !items[index].Off;
                     break;
                 case "choice" when index >= 0 && int.TryParse(op.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var skill) && skill > 0:
                     if (!items[index].As.Remove(skill)) items[index].As.Add(skill);

@@ -17,19 +17,14 @@ public static partial class TranslationText
     [GeneratedRegex(@"\s+")]
     private static partial Regex Spaces();
 
-    /// <summary>
-    /// Added after the user's prompt for every translator (the prompt itself stays as the user wrote it): only what the &lt;chat&gt; block is. How to translate is up to the prompt.
-    /// </summary>
-    public const string Instruction = "<chat> 안의 글은 게임 입력 채팅입니다.";
-
     const string Open = "<chat>", Close = "</chat>";
 
     [GeneratedRegex(@"<\s*/?\s*chat\s*>", RegexOptions.IgnoreCase)]
     private static partial Regex Marker();
 
-    /// <summary>The instruction the model gets: the user's prompt and then <see cref="Instruction"/> (the instruction alone when there is no prompt).</summary>
+    /// <summary>The instruction the model gets: the user's prompt exactly as written, nothing added (empty when there is no prompt). Only the chat line is wrapped (<see cref="Wrap"/>).</summary>
     public static string SystemPrompt(string? prompt) =>
-        string.IsNullOrWhiteSpace(prompt) ? Instruction : prompt.TrimEnd() + "\n\n" + Instruction;
+        string.IsNullOrWhiteSpace(prompt) ? "" : prompt.TrimEnd();
 
     /// <summary>The user message: the chat line inside &lt;chat&gt; … &lt;/chat&gt;; a marker written in the line itself is turned into full-width brackets so it cannot end the block.</summary>
     public static string Wrap(string line) =>

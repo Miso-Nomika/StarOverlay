@@ -68,6 +68,32 @@ public sealed class RepeatModel(Func<string, string?> read, Action<string, strin
         lock (_lock) return Load(SeenKey);
     }
 
+    /// <summary>
+    /// The skills of the list as the forms the player uses (the form each row shows), in the order of the list: the one source of the skill choices of the condition rules too,
+    /// so they are kept per spec like the list and a skill of another spec is not offered.
+    /// </summary>
+    public IReadOnlyList<int> UsedForms()
+    {
+        lock (_lock)
+        {
+            var shown = LoadShown();
+            return Load(SeenKey).Select(id => shown.GetValueOrDefault(id, id)).ToArray();
+        }
+    }
+
+    /// <summary>
+    /// The spec was changed: what this session remembers (the forms that were really pressed, the deletions) belongs to the spec before and must not carry over to the list of the new one.
+    /// The press memory of the service is emptied by the change itself (<c>PlayerSpec.Set</c>), before the plugins are told.
+    /// </summary>
+    public void SpecChanged()
+    {
+        lock (_lock)
+        {
+            _confirmed.Clear();
+            _removedAt.Clear();
+        }
+    }
+
     /// <summary>Adds the skills pressed lately that are not in the list yet (see the other overload).</summary>
     public void Observe(IEnumerable<int> pressedOldestFirst) => Observe(pressedOldestFirst.Select(id => (id, long.MaxValue)));
 
@@ -166,8 +192,30 @@ public sealed class RepeatModel(Func<string, string?> read, Action<string, strin
         {
             var enabled = on.Contains(id);
             var form = shown.GetValueOrDefault(id, id); // the name and the picture are those of the form the player uses
-            return new IconView(id.ToString(), SkillBook.NameOf(form), Picture(form), "", "", 0, 0, false, "ring", OnColor, !enabled, enabled ? 100 : 45);
+            return new IconView(id.ToString(), FamilyName(id, form), Picture(form), "", "", 0, 0, false, "ring", OnColor, !enabled, enabled ? 100 : 45);
         }).ToArray();
+    }
+
+    /// <summary>
+    /// The name of a row: every differently named form of the skill, since switching the row on repeats all of them ("질풍 찌르기/공중 반격").
+    /// The forms are named lowest id first (the same order whichever form is pressed; the picture is that of the form used); a form the tables do not name is left out (unless no form has a name).
+    /// </summary>
+    internal static string FamilyName(int family, int form) => string.Join("/", NamedForms(family, form).Select(id => SkillBook.NameOf(id)));
+
+    /// <summary>
+    /// The forms of a skill told apart by name, one id per name, lowest id first: for a name the form the player uses has, that form; else the lowest id of that name
+    /// (the steps of a combo share a name, so they are one). A form the tables do not name is left out; only when none has a name it is the form itself.
+    /// </summary>
+    internal static IReadOnlyList<int> NamedForms(int family, int form)
+    {
+        var formName = SkillBook.NameOf(form);
+        var forms = SkillBook.MembersOf(family).Append(form)
+            .Where(id => SkillBook.NameOf(id) != "스킬 " + id)
+            .GroupBy(id => SkillBook.NameOf(id))
+            .OrderBy(group => group.Min()) // the order of the names does not depend on the form used
+            .Select(group => group.Key == formName ? form : group.Min())
+            .ToList();
+        return forms.Count > 0 ? forms : [form];
     }
 
     // the folders of the picture library, in the order they are looked in: the skills of the weapons, then the imagine skills ("오의"·"비기")

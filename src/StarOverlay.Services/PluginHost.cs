@@ -34,7 +34,8 @@ public sealed record PluginEditor(
     Action<EditOp> Changed,
     string CandidatesTitle = "",
     string CandidatesEmpty = "",
-    string KeypadTitle = "");
+    string KeypadTitle = "",
+    string Hint = "");
 
 public sealed record PluginLoadError(string DllPath, string Message);
 
@@ -413,6 +414,9 @@ public sealed class PluginHost : IDisposable
         _editors = [.. _editors, editor];
     }
 
+    private void HintEditor(string pluginId, string id, string hint) =>
+        _editors = [.. _editors.Select(editor => editor.PluginId == pluginId && editor.Id == id ? editor with { Hint = hint } : editor)];
+
     private void AddChat(PluginChat chat)
     {
         if (_chats.Any(existing => existing.PluginId == chat.PluginId && existing.Id == chat.Id))
@@ -509,6 +513,8 @@ public sealed class PluginHost : IDisposable
 
         public void AddEditor(string id, string title, Func<IReadOnlyList<EditRowView>> rows, Func<IReadOnlyList<EditCandidateView>> candidates, Action<EditOp> changed, string candidatesTitle = "", string candidatesEmpty = "", string keypadTitle = "") =>
             host.AddEditor(new PluginEditor(pluginId, id, title, rows, candidates, changed, candidatesTitle, candidatesEmpty, keypadTitle));
+
+        public void HintEditor(string id, string hint) => host.HintEditor(pluginId, id, hint);
 
         public void AddStepper(string id, string label, Func<string> value, Action<int> step)
         {

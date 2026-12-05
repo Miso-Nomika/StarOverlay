@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\StarOverlay.Framework\StarOverlay.Framework.csproj" />
+    <ProjectReference Include="..\..\src\StarOverlay.Services\StarOverlay.Services.csproj" />
   </ItemGroup>
 
   <ItemGroup>

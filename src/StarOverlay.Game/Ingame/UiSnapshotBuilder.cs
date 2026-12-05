@@ -151,14 +151,16 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
 
             foreach (var editor in host.Editors.Where(e => e.PluginId == id))
             {
-                var widget = new WidgetDto { Kind = WidgetKind.Editor, Id = editor.Id, Title = editor.Title, CandidatesTitle = editor.CandidatesTitle, CandidatesEmpty = editor.CandidatesEmpty, KeypadTitle = editor.KeypadTitle };
+                var widget = new WidgetDto { Kind = WidgetKind.Editor, Id = editor.Id, Title = editor.Title, CandidatesTitle = editor.CandidatesTitle, CandidatesEmpty = editor.CandidatesEmpty, KeypadTitle = editor.KeypadTitle, Text = editor.Hint };
                 foreach (var row in Safe(editor.Rows))
                     widget.EditRows.Add(new EditRowDto
                     {
                         Key = row.Key,
                         Name = row.Name,
                         Image = row.Image,
-                        Fields = row.Fields.Select(f => new EditFieldDto { Name = f.Name, Label = f.Label, Value = f.Value, Toggle = f.Toggle, Stepper = f.Stepper }).ToList(),
+                        Fields = row.Fields.Select(f => new EditFieldDto { Name = f.Name, Label = f.Label, Value = f.Value, Toggle = f.Toggle, Stepper = f.Stepper, Span = f.Span, Image = f.Image }).ToList(),
+                        Switch = row.On switch { true => 1, false => 2, null => 0 },
+                        Child = row.Child,
                         Choices = (row.Choices ?? []).Select(c => new EditChoiceDto { Key = c.Key, Name = c.Name, Image = c.Image, On = c.On, Group = c.Group, Order = c.Order }).ToList(),
                     });
                 foreach (var candidate in Safe(editor.Candidates))

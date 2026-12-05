@@ -46,8 +46,17 @@ public sealed class IngameService : IDisposable
         QuickPreset.Changed += SendPreset;
         TargetAssist.Changed += SendTarget;
         LiveParty.Changed += SendParty;
+#if DEV_TOOLS
+        PacketDebug.Changed += SendDevLog;
+#endif
         GameLink.Attach(SendCall);
     }
+
+#if DEV_TOOLS
+    /// <summary>Development build: tells the agent whether to write its development logs (only while the packet viewer is on; also right after it connects).</summary>
+    void SendDevLog() =>
+        Send(ProtocolJson.State(StateKey.DevLog, new DevLogDto { Active = PacketDebug.Active }));
+#endif
 
     /// <summary>Hands one game request of a plugin to the agent; false while no agent is connected.</summary>
     bool SendCall(GameCall call)
@@ -120,6 +129,9 @@ public sealed class IngameService : IDisposable
         TargetAssist.Changed -= SendTarget;
         QuickPreset.Changed -= SendPreset;
         LiveParty.Changed -= SendParty;
+#if DEV_TOOLS
+        PacketDebug.Changed -= SendDevLog;
+#endif
         GameLink.Detach(SendCall);
         _stop.Cancel();
         CloseClient();
@@ -196,6 +208,9 @@ public sealed class IngameService : IDisposable
         SendPreset();
         SendParty();
         SendTarget();
+#if DEV_TOOLS
+        SendDevLog();
+#endif
         lock (_state) _lastWindows = ""; // the new client gets everything again
         _connected = true;
         _dirty = true;
@@ -353,6 +368,11 @@ public sealed class IngameService : IDisposable
 
                 _dirty = true; // the candidate list of the plugin changed
                 break;
+            case MessageType.Cmd when message.Cmd is { Action: CommandAction.PlayerSpec } spec:
+                var specParts = (spec.Key ?? "").Split(':');
+                if (specParts.Length == 2 && int.TryParse(specParts[0], out var specProfession) && int.TryParse(specParts[1], out var specTalent))
+                    PlayerSpec.Set(specProfession, specTalent);
+                break;
             case MessageType.Cmd when message.Cmd is { Action: CommandAction.Presets } listed:
                 QuickPreset.SetItems(ParsePresets(listed.Value));
                 _dirty = true;
@@ -434,9 +454,6 @@ public sealed class IngameService : IDisposable
                 break;
             case CommandAction.Resize:
                 _layouts.Update(cmd.Window, current, l => Edited(l, c => { c.W = cmd.W; c.H = cmd.H; }));
-                break;
-            case CommandAction.Pin:
-                _layouts.Update(cmd.Window, current, l => Edited(l, c => c.Pinned = cmd.Value == "true"));
                 break;
             case CommandAction.Collapse:
                 _layouts.Update(cmd.Window, current, l => Edited(l, c => c.Collapsed = cmd.Value == "true"));

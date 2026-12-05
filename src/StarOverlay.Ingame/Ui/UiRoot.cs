@@ -403,7 +403,8 @@ internal sealed class UiRoot
         Ensure();
         EnsureChatCanvas();
         _last = windows;
-        GameBuffBar.Hide(windows.Exists(w => w.Id == "buff.tracker")); // the tracker shows the buffs: the game's own bar goes away while it runs
+        // the tracker shows the buffs: the game's own bar goes away while it runs, unless its setting "기존 버프 UI 숨김" (hide-game-buffs, on by default) is off
+        GameBuffBar.Hide(windows.Exists(w => w.Id == "buff.tracker" && w.Settings.Find(s => s.Key == "hide-game-buffs")?.Value != "false"));
         var ids = new HashSet<string>();
         foreach (var dto in windows)
         {

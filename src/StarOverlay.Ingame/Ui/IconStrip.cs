@@ -72,7 +72,7 @@ internal sealed class IconStrip
     /// Lays the icons out from (0, y) in the width given; returns the height used. With a <paramref name="viewport"/> (a clipped box of the height <paramref name="viewHeight"/> whose top is
     /// where the rows start) a pressable list is scrolled by <paramref name="scroll"/> pixels: its rows are drawn in the viewport, the one at the edge cut by it.
     /// </summary>
-    public double Apply(WidgetDto widget, double y, double width, double scroll = 0, double viewHeight = 0, Transform viewport = null)
+    public double Apply(WidgetDto widget, double y, double width, double scroll = 0, double viewHeight = 0, Transform viewport = null, double headerInset = 0)
     {
         var pixels = viewport != null && widget.IconsClickable;
         var list = widget.IconsClickable; // a pressable list: one wide row per icon with its name and on/off
@@ -98,7 +98,8 @@ internal sealed class IconStrip
                 }
 
                 _headers[g].fontSize = HeaderSizeOf(widget);
-                UiKit.Place(_headers[g].gameObject, g * (columnWidth + Gap) + 4, y, columnWidth - 4, head);
+                var inset = g == 0 ? headerInset : 0; // the first title steps aside for the move handle of a window without its title bar
+                UiKit.Place(_headers[g].gameObject, g * (columnWidth + Gap) + 4 + inset, y, columnWidth - 4 - inset, head);
                 UiKit.SetText(_headers[g], columns[g][0].Group);
                 _headers[g].gameObject.SetActive(true);
                 for (var r = 0; r < shownRows && firstRow + r < columns[g].Count; r++)

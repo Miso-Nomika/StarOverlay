@@ -13,15 +13,18 @@ public sealed class QuickPresetPlugin : IPlugin
     private const string Mind = "mind";
     private const string Char = "char";
 
-    public PluginInfo Info { get; } = new("quick.preset", "빠른 프리셋", "0.4.12");
+    public PluginInfo Info { get; } = new("quick.preset", "빠른 프리셋", "0.4.13");
 
     public void Load(IPluginContext context)
     {
         context.Ui.SetDefaultSize(0.1643750, 0.1631481); // two columns of up to eight rows
         context.Controls.UseFrameButton(0, "\U0001F504", press: QuickPreset.RequestRefresh); // read the presets of the game again
         context.Controls.UseFrameButton(1, "\u2699\uFE0F", opensSettings: true);
+        context.Controls.AddGroup("group-look", "표시");
         context.Controls.AddText("title-size", "심상·캐릭터 글자 크기", "14", 8, 30);
         context.Controls.AddText("row-gap", "프리셋 줄 간격", "6", 0, 24);
+        context.Controls.Hint("title-size", "목록 위 \"심상\"·\"캐릭터\" 제목 글자 크기입니다");
+        context.Controls.Hint("row-gap", "프리셋 줄 사이의 간격입니다");
         context.Ui.AddLabel("quick.preset.hint", "빠른 프리셋", Hint);
         context.Ui.AddIcons("quick.preset.list", () => Rows(Mind).Concat(Rows(Char)).ToList(), () => 28, () => true, Press, // one list, two columns by group
             gap: () => Number(context, "row-gap", 6, 0, 24), headerSize: () => Number(context, "title-size", 14, 8, 30),

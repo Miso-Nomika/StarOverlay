@@ -18,14 +18,22 @@ public static class PacketDebug
 
     public static bool Active { get { lock (Gate) return _holders > 0; } }
 
+    /// <summary>Raised when <see cref="Active"/> changes: the development logs (packet-diag, tornado-diag, target-diag, sticker-diag) are written only while the packet viewer is on.</summary>
+    public static event Action? Changed;
+
     /// <summary>The packet viewer plugin counts itself in; nothing is recorded while no instance is loaded.</summary>
     public static void SetActive(bool on)
     {
+        bool before, after;
         lock (Gate)
         {
+            before = _holders > 0;
             _holders = Math.Max(0, _holders + (on ? 1 : -1));
+            after = _holders > 0;
             if (_holders == 0) Clear();
         }
+
+        if (before != after) Changed?.Invoke();
     }
 
     public static void Clear()

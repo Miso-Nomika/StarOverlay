@@ -38,15 +38,32 @@ public sealed class TargetAssistPlugin : IPlugin
     private readonly object _gate = new(); // the timer tick and Unload: once unloaded, a tick no longer writes the options back
     private volatile bool _stopped;
     private AirSkillModel? _air;
+    private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("target.assist", "전투 개선 <dev>", "0.4.12");
+    public PluginInfo Info { get; } = new("target.assist", "전투 개선 <dev>", "0.4.13");
 
     public void Load(IPluginContext context)
     {
         _context = context;
         MoveOldSettings(context);
-        _air = new AirSkillModel(key => context.Settings.Get(key), (key, value) => context.Settings.Set(key, value));
+        var presets = new SpecPresets(context.Settings, AirSkillModel.SettingKey); // the ground/sky forms are kept per spec ("자동 프리셋"); the rest of the settings are common
+        presets.Refresh();
+        _air = new AirSkillModel(presets.Read, presets.Write);
+        _specChanged = () =>
+        {
+            lock (_gate)
+            {
+                if (_stopped) return;
+                presets.Refresh();
+                Push(); // the new spec's forms reach the agent now
+            }
+        };
+        PlayerSpec.Changed += _specChanged;
         context.Controls.UseFrameButton(0, "⚙️", opensSettings: true);
+        context.Controls.AddGroup("group-spec", "자동 프리셋");
+        context.Controls.AddButton("spec-now", "현재 프리셋", () => { }); // read-only: the button only shows the spec the forms are kept for
+        context.Controls.ButtonText("spec-now", () => PlayerSpec.Current.Length > 0 ? PlayerSpec.Current : "확인 전");
+        context.Controls.Hint("spec-now", "세부직업을 바꾸면 자동으로 바뀝니다");
         context.Controls.AddGroup("group-area", "목표 선택");
         context.Controls.AddToggle(AreaSetting, "영역 선택", false);
         context.Controls.AddGroup("group-range", "범위 설정");
@@ -109,6 +126,8 @@ public sealed class TargetAssistPlugin : IPlugin
 
     public void Unload()
     {
+        if (_specChanged != null) PlayerSpec.Changed -= _specChanged;
+        _specChanged = null;
         lock (_gate) _stopped = true; // waits for a running tick (one Push, short); a later tick writes nothing (the lock is re-entrant, so an Unload from inside a tick does not stall)
         _poll?.Dispose();
         _poll = null;

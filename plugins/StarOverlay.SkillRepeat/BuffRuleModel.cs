@@ -39,6 +39,10 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
         public List<int> Ds { get; set; } = [];
 
         public List<int> As { get; set; } = [];
+
+        /// <summary>Switched off in the editor: kept, but not given to the agent.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Off { get; set; }
     }
 
     private readonly object _lock = new();
@@ -102,7 +106,7 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
     public IReadOnlyList<string> Active()
     {
         lock (_lock)
-            return Load().Where(item => item.Ds.Count > 0 && item.As.Count > 0)
+            return Load().Where(item => !item.Off && item.Ds.Count > 0 && item.As.Count > 0)
                 .Select(item => item.B.ToString(CultureInfo.InvariantCulture) + ":" + item.N.ToString(CultureInfo.InvariantCulture) + ":"
                     + string.Join(",", item.Ds.Select(id => id.ToString(CultureInfo.InvariantCulture))) + ":" + RuleModel.Families(item.As)).ToArray();
     }
@@ -110,13 +114,10 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
     private static string BuffName(int id, LiveBuff? live = null) =>
         BuffBook.Find(id)?.Name is { Length: > 0 } known ? known : live?.Name is { Length: > 0 } name ? name : "알 수 없는 버프";
 
-    /// <summary>The name of D on its button: short, so the button stays narrow.</summary>
-    private static string Short(string name) => name.Length > 6 ? name[..5] + "…" : name;
-
     /// <summary>
-    /// The rows of the editor: the buff's name and number, the "중첩" stepper (the stacks it needs, with ▼ / ▲ beside it), the "발동" button (the skills D: the name of the one, or how many; it opens their
-    /// checklist, the checked ones first in their order and numbered) and the "누르면" button (how many skills A, it opens their checklist without the families of the skills D). The game's buff table
-    /// names no picture, so the row shows the picture of the first skill D once there is one.
+    /// The rows of the editor, each a sentence in the order of the rule: the buff's name (a chip), the stacks stepper ("3중첩", then the words "이상이면"), the button of the skills A (it opens their checklist
+    /// without the families of the skills D) and the button of the skills D (it opens their checklist, the checked ones first in their order and numbered), each skill button with the picture of its first skill.
+    /// The game's buff table names no picture, so the buff has none and the row itself has no picture.
     /// </summary>
     public IReadOnlyList<EditRowView> Rows()
     {
@@ -128,20 +129,28 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
             {
                 var families = item.Ds.Select(SkillBook.FamilyOf).ToHashSet();
                 var dChoices = item.Ds.Select((id, index) => new EditChoiceView(id.ToString(CultureInfo.InvariantCulture), RuleModel.NameOf(id), RuleModel.Picture(id), true, "d", index + 1))
-                    .Concat(recent.Where(id => id > 0 && !item.Ds.Contains(id)).Distinct()
+                    .Concat(RuleModel.Forms(recent).Where(id => !item.Ds.Contains(id)) // each form apart: a skill D is one skill number
                         .Select(id => new EditChoiceView(id.ToString(CultureInfo.InvariantCulture), RuleModel.NameOf(id), RuleModel.Picture(id), false, "d")));
                 var aChoices = recent.Select(SkillBook.FamilyOf).Where(id => id > 0 && !families.Contains(id)).Concat(item.As).Distinct()
-                    .Select(id => new EditChoiceView(id.ToString(CultureInfo.InvariantCulture), RuleModel.NameOf(id), RuleModel.Picture(id), item.As.Contains(id), "a"));
-                var dValue = item.Ds.Count == 0 ? "없음" : item.Ds.Count == 1 ? Short(SkillBook.NameOf(item.Ds[0])) : item.Ds.Count.ToString(CultureInfo.InvariantCulture) + "개";
-                var (key, rank, count) = RowKey(items, position);
-                return new EditRowView(key, BuffName(item.B) + " (" + item.B.ToString(CultureInfo.InvariantCulture) + ")" + (count > 1 ? " · " + rank.ToString(CultureInfo.InvariantCulture) + "순위" : ""),
-                    item.Ds.Count > 0 ? RuleModel.Picture(item.Ds[0]) : "",
+                    .Select(id => RuleModel.FamilyChoice(id, recent, item.As.Contains(id), "a")); // a whole skill: named by all its forms
+                // the row reads as a sentence, in the order of the rule: "{기력 강화}가 [▼ 3중첩 ▲] 이상이면 [공중 반격 ▼]을 눌렀을 때 [팔콘 토스 ▼]가 나갑니다" ({} a name box, [] a button; the stacks only "3중첩", the rest plain text)
+                var pressName = RuleModel.SkillsName(item.As.Select(a => RuleModel.FormName(a, recent)).ToList());
+                var fireName = RuleModel.SkillsName(item.Ds.Select(SkillBook.NameOf).ToList());
+                var buff = BuffName(item.B);
+                var (key, _, _) = RowKey(items, position); // the rank is not written: the editor's note says a row higher up is tried first
+                return new EditRowView(key, "",
+                    "", // no picture of the row (a buff has none): the skill buttons have theirs
                     [
-                        new EditFieldView("stacks", "중첩", item.N.ToString(CultureInfo.InvariantCulture) + " 이상", false, Stepper: true),
-                        new EditFieldView("choices:d", "발동", dValue, false),
-                        new EditFieldView("choices:a", "누르면", item.As.Count > 0 ? item.As.Count.ToString(CultureInfo.InvariantCulture) + "개" : "없음", false),
+                        new EditFieldView("chip", "", buff, false),
+                        new EditFieldView("text", "", RuleModel.Particle(buff, "이", "가"), false),
+                        new EditFieldView("stacks", "", item.N.ToString(CultureInfo.InvariantCulture) + "중첩", false, Stepper: true),
+                        new EditFieldView("text2", "", "이상이면", false),
+                        new EditFieldView("choices:a", "", pressName.Length == 0 ? "스킬 선택" : pressName, false) { Image = item.As.Count > 0 ? RuleModel.FormPicture(item.As[0], recent) : "" },
+                        new EditFieldView("text3", "", RuleModel.After(pressName, "을", "를", " 눌렀을 때"), false),
+                        new EditFieldView("choices:d", "", fireName.Length == 0 ? "스킬 선택" : fireName, false) { Image = item.Ds.Count > 0 ? RuleModel.Picture(item.Ds[0]) : "" },
+                        new EditFieldView("text4", "", RuleModel.After(fireName, "이", "가", " 나갑니다"), false),
                     ],
-                    dChoices.Concat(aChoices).ToArray());
+                    dChoices.Concat(aChoices).ToArray()) { On = !item.Off };
             }).ToArray();
         }
     }
@@ -221,6 +230,9 @@ public sealed class BuffRuleModel(Func<string, string?> read, Action<string, str
                     break;
                 case "down" when index >= 0 && index < items.Count - 1:
                     (items[index + 1], items[index]) = (items[index], items[index + 1]);
+                    break;
+                case "toggle": // the switch of the row: off keeps the rule without using it
+                    items[index].Off = !items[index].Off;
                     break;
                 case "field" when index >= 0 && op.Value is "stacks:up" or "stacks:down":
                     items[index].N = Math.Clamp(items[index].N + (op.Value == "stacks:up" ? 1 : -1), 1, MaxStacks);

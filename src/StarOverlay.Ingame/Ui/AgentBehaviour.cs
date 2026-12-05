@@ -39,6 +39,7 @@ public class AgentBehaviour : MonoBehaviour
 
             TableDump.Tick();
             Skills.HeldSkillRepeater.Tick();
+            Skills.PlayerSpecWatch.Tick(Link);
             Presets.PresetBridge.Tick();
             Party.PartyBridge.Tick();
             Targeting.TargetAssistBridge.Tick();
@@ -86,6 +87,7 @@ public class AgentBehaviour : MonoBehaviour
         {
             case StateKey.Repeat when ProtocolJson.ReadState<RepeatDto>(state) is { } repeat:
                 Skills.HeldSkillRepeater.Apply(repeat, Link);
+                Skills.PlayerSpecWatch.Resend();
                 break;
             case StateKey.Preset when ProtocolJson.ReadState<PresetDto>(state) is { } preset:
                 Presets.PresetBridge.Apply(preset, Link);
@@ -96,6 +98,9 @@ public class AgentBehaviour : MonoBehaviour
             case StateKey.Target when ProtocolJson.ReadState<TargetDto>(state) is { } target:
                 Targeting.TargetAssistBridge.Apply(target, Link);
                 Skills.HeldSkillRepeater.ApplyCombat(target, Link);
+                break;
+            case StateKey.DevLog when ProtocolJson.ReadState<DevLogDto>(state) is { } devLog:
+                StickerCache.DevLogActive = devLog.Active; // development build: the logs are written only while the packet viewer is on
                 break;
         }
     }

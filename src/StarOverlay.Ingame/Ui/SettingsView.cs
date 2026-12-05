@@ -421,7 +421,6 @@ internal sealed partial class SettingsView
         _scroll = Math.Clamp(_scroll, 0, maxScroll); // a window that grew may have room for everything now
         var rowW = maxScroll > 0 ? bw - 8 : bw; // a list that scrolls keeps a strip free for its bar
         var window = OpenList("settings", _body.transform, 0, bw, _scroll, bh, total);
-        window.Arrows = true;
         var parent = window.Content.transform;
         _settingsContent = parent;
         var pos = 0.0; // the top of the row in the whole list
@@ -469,8 +468,6 @@ internal sealed partial class SettingsView
         window.Sync = ScrollBar(_body.transform, bw, 0, bh, (int)Math.Ceiling(total), (int)bh, (int)_scroll);
         if (dto.Settings.Count == 0)
             Text(_body.transform, "이 플러그인에는 설정이 없습니다.", 0, 0, bw, 24, 15, new Color(0.62f, 0.68f, 0.76f, 1f));
-        if (_scroll > 0) Small("▲", bw - 30, 0, () => { _scroll = Math.Max(0, _scroll - WheelPixels); Dirty(); });
-        if (_scroll < maxScroll) Small("▼", bw - 30, bh - 26, () => { _scroll = Math.Min(maxScroll, _scroll + WheelPixels); Dirty(); });
     }
 
     /// <summary>
@@ -1158,7 +1155,6 @@ internal sealed partial class SettingsView
     {
         public GameObject Content;
         public double From, To, Total, View, Top, Width, Max, Scroll;
-        public bool Arrows; // the list has ▲ / ▼ buttons whose presence follows the scroll: reaching an end draws it again
         public Action<double> Sync; // moves what shows the position (the thumb of the bar, the "n-m / total" note)
     }
 
@@ -1180,7 +1176,6 @@ internal sealed partial class SettingsView
     {
         if (!_lists.TryGetValue(key, out var w) || w.Content == null) return false;
         if (!(next >= w.From || w.From <= 0) || !(next + w.View <= w.To || w.To >= w.Total)) return false;
-        if (w.Arrows && ((w.Scroll > 0) != (next > 0) || (w.Scroll < w.Max) != (next < w.Max))) return false;
         UiKit.Place(w.Content, 0, w.Top + w.From - next, w.Width, Math.Max(1, w.To - w.From));
         w.Scroll = next;
         w.Sync?.Invoke(next);
@@ -1281,11 +1276,11 @@ internal sealed partial class SettingsView
         return t;
     }
 
-    void Btn(Transform parent, string caption, double x, double y, double w, double h, Color color, Action click)
+    TextMeshProUGUI Btn(Transform parent, string caption, double x, double y, double w, double h, Color color, Action click)
     {
         var label = UiKit.Button("Btn_" + caption, parent, caption, color, click);
         UiKit.Place(label.transform.parent.gameObject, x, y, w, h);
+        return label;
     }
 
-    void Small(string caption, double x, double y, Action click) => Btn(_body.transform, caption, x, y, 26, 24, Button, click);
 }

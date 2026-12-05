@@ -121,14 +121,18 @@ public sealed class TrackerModel(Func<string?> read, Action<string> write, strin
                 case "delete" when index >= 0:
                     items.RemoveAt(index);
                     break;
-                case "up" when index > 0:
-                    (items[index - 1], items[index]) = (items[index], items[index - 1]);
-                    break;
-                case "down" when index >= 0 && index < items.Count - 1:
-                    (items[index + 1], items[index]) = (items[index], items[index + 1]);
+                case "up" or "down" when index >= 0: // past the rows shown under another row (they move with theirs)
+                    var to = Neighbour(items, index, op.Action == "up" ? -1 : 1);
+                    if (to < 0) return;
+                    (items[to], items[index]) = (items[index], items[to]);
                     break;
                 case "field" when index >= 0:
                     Field(items[index], op.Value, items.Select(i => i.Uid).ToArray());
+                    break;
+                case "choice" when index >= 0 && PickPartner(items[index], op.Value): // a line of the list of "조합" or "바깥링": that buff (0: none)
+                    break;
+                case "toggle" when index >= 0: // the switch of the row: off keeps the buff in the list without its icon
+                    items[index].Hide = !items[index].Hide;
                     break;
                 case "set" when index >= 0 && SetImage(items[index], op.Value):
                     break;
@@ -148,6 +152,56 @@ public sealed class TrackerModel(Func<string?> read, Action<string> write, strin
         if (current > 0 && !choices.Contains(current)) choices.Add(current);
         var at = choices.IndexOf(current);
         return choices[(at + 1) % choices.Count];
+    }
+
+    /// <summary>
+    /// The buffs another tracked buff is made of (its 조합 or 바깥링): their rows are shown under that one with only their colour. A buff that is made of others itself stays a row of its own
+    /// (so two buffs made of each other are both still shown).
+    /// </summary>
+    static HashSet<int> Partners(IReadOnlyList<TrackedBuff> items)
+    {
+        var combined = items.Where(i => i.TimeUid > 0 || i.ResetUid > 0).Select(i => i.Uid).ToHashSet();
+        return items.SelectMany(i => new[] { i.TimeUid, i.ResetUid }.Where(uid => uid > 0 && uid != i.Uid && !combined.Contains(uid))).ToHashSet();
+    }
+
+    /// <summary>Where a row moves to with ▲ / ▼: the next row up or down that is not under another one (-1: none).</summary>
+    static int Neighbour(List<TrackedBuff> items, int index, int step)
+    {
+        var partners = Partners(items);
+        for (var i = index + step; i >= 0 && i < items.Count; i += step)
+            if (!partners.Contains(items[i].Uid)) return i;
+        return -1;
+    }
+
+    /// <summary>"time:&lt;uid&gt;" or "reset:&lt;uid&gt;" from the list under the row: the buff the time (조합) or the outer ring (바깥링) comes from; 0 or the buff itself is none.</summary>
+    static bool PickPartner(TrackedBuff item, string value)
+    {
+        var colon = value.IndexOf(':');
+        if (colon <= 0 || !int.TryParse(value[(colon + 1)..], out var uid) || uid < 0) return false;
+        if (uid == item.Uid) uid = 0;
+        switch (value[..colon])
+        {
+            case "time":
+                item.TimeUid = uid == item.TimeUid ? 0 : uid; // the one picked pressed again: none
+                return true;
+            case "reset":
+                item.ResetUid = uid == item.ResetUid ? 0 : uid;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>The lines of the list of "조합" or "바깥링": the other tracked buffs in the list order (and the one chosen now, when its row was deleted), the chosen one lit; pressing it again takes it off.</summary>
+    IEnumerable<EditChoiceView> PartnerChoices(IReadOnlyList<TrackedBuff> items, TrackedBuff item, string group, int current)
+    {
+        var uids = items.Select(i => i.Uid).Where(uid => uid != item.Uid).ToList();
+        if (current > 0 && !uids.Contains(current)) uids.Add(current);
+        foreach (var uid in uids)
+        {
+            var row = items.FirstOrDefault(i => i.Uid == uid);
+            yield return new EditChoiceView(uid.ToString(), $"{NameOf(uid)} ({uid})", row != null ? ImagePath(row) : "", uid == current, group);
+        }
     }
 
     void Field(TrackedBuff item, string field, IReadOnlyList<int> others)
@@ -225,7 +279,10 @@ public sealed class TrackerModel(Func<string?> read, Action<string> write, strin
         return "없음";
     }
 
-    static string GaugeLabel(string gauge) => gauge switch { "ring-reverse" => "차오름", "none" => "없음", _ => "줄어듦" };
+    static string GaugeLabel(string gauge) => gauge switch { "ring-reverse" => "차오름", "none" => "링 없음", _ => "줄어듦" };
+
+    /// <summary>The colour as "#RRGGBB" (a value that is no colour gives blue).</summary>
+    static string ColorHex(string color) => "#" + Rgb(color).ToString("X6", System.Globalization.CultureInfo.InvariantCulture);
 
     static int Rgb(string hex) => int.TryParse(hex.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var value) ? value & 0xFFFFFF : 0x4FC3F7;
 
@@ -233,19 +290,45 @@ public sealed class TrackerModel(Func<string?> read, Action<string> write, strin
     {
         lock (_lock)
         {
-            return Load().Select(item => new EditRowView(
-                item.Uid.ToString(),
-                $"{NameOf(item.Uid)} ({item.Uid})" + (item.TimeUid > 0 ? $" + 시간 {item.TimeUid}" : "") + (item.ResetUid > 0 ? $" + 초기화 {item.ResetUid}" : ""),
-                ImagePath(item),
-                [
-                    new EditFieldView("time", "시간", item.Time ? "on" : "off", true),
-                    new EditFieldView("stacks", "중첩", item.Stacks ? "on" : "off", true),
-                    new EditFieldView("timeUid", "조합", item.TimeUid > 0 ? item.TimeUid.ToString() : "없음", false),
-                    new EditFieldView("resetUid", "초기화", item.ResetUid > 0 ? item.ResetUid.ToString() : "없음", false),
-                    new EditFieldView("image", "그림", ImageLabel(item), false),
-                    new EditFieldView("gauge", "링", GaugeLabel(item.Gauge), false),
-                    new EditFieldView("color", "색", Colors.FirstOrDefault(c => c.Hex == item.Color.ToUpperInvariant()).Name ?? item.Color, false),
-                ])).ToArray();
+            var items = Load();
+            var partners = Partners(items);
+            var rows = new List<EditRowView>();
+            foreach (var item in items.Where(i => !partners.Contains(i.Uid)))
+            {
+                rows.Add(new EditRowView(
+                    item.Uid.ToString(),
+                    $"{NameOf(item.Uid)} ({item.Uid})",
+                    ImagePath(item),
+                    [
+                        new EditFieldView("time", "시간 표시", item.Time ? "on" : "off", true),
+                        new EditFieldView("stacks", "중첩 표시", item.Stacks ? "on" : "off", true),
+                        new EditFieldView("image", "이미지 편집", ImageLabel(item), false), // the button says "이미지 편집"; the value is the picture chosen now (the picker marks it)
+                        new EditFieldView("gauge", "", GaugeLabel(item.Gauge), false),
+                        // "조합" and "바깥링" open a list of the other tracked buffs under the row; the button shows the number of the one picked (a name is too long).
+                        // The outer ring comes after a combination, right of it: until there is one, "조합" covers both places (the buttons of the rows stay in line)
+                        .. (item.TimeUid > 0 || item.ResetUid > 0
+                            ? new[]
+                            {
+                                new EditFieldView("pick:time", "", item.TimeUid > 0 ? item.TimeUid.ToString() : "조합 추가", false),
+                                new EditFieldView("pick:reset", "", item.ResetUid > 0 ? item.ResetUid.ToString() : "바깥링 추가", false),
+                            }
+                            : new[] { new EditFieldView("pick:time", "", "조합 추가", false) { Span = 2 } }),
+                        new EditFieldView("color", "", ColorHex(item.Color), false), // last, left of the arrows; drawn as a button of the colour, no words
+                    ],
+                    [.. PartnerChoices(items, item, "time", item.TimeUid), .. PartnerChoices(items, item, "reset", item.ResetUid)]) { On = !item.Hide });
+
+                // the rows of the buffs this one is made of, right under it: only their colour counts (it colours their ring), so they have only that
+                foreach (var uid in new[] { item.TimeUid, item.ResetUid }.Where(uid => uid > 0 && uid != item.Uid).Distinct())
+                {
+                    var part = items.FirstOrDefault(i => i.Uid == uid);
+                    if (part == null || !partners.Contains(uid) || rows.Any(r => r.Key == uid.ToString())) continue; // under the first row that uses it
+                    rows.Add(new EditRowView(uid.ToString(), $"{NameOf(uid)} ({uid})", ImagePath(part),
+                        // the colour in the same place as the colour of the row above (the places of 조합 and 바깥링 before it stay empty)
+                        [new EditFieldView("empty:pick", "", "", false), new EditFieldView("empty:pick", "", "", false), new EditFieldView("color", "", ColorHex(part.Color), false)]) { Child = true });
+                }
+            }
+
+            return rows;
         }
     }
 
@@ -343,7 +426,8 @@ public sealed class TrackerModel(Func<string?> read, Action<string> write, strin
         var views = new List<IconView>();
         var timeAlpha = Percent(TimeOpacity, 100);
         var stacksAlpha = Percent(StacksOpacity, 100);
-        var partOfAnother = items.Where(i => !i.Hide).SelectMany(i => new[] { i.TimeUid, i.ResetUid }).Where(uid => uid > 0).ToHashSet(); // a buff used by a combination has no icon of its own
+        // a buff used by a combination has no icon of its own, also when the combination is switched off (that does not bring out the buffs it is made of)
+        var partOfAnother = items.SelectMany(i => new[] { i.TimeUid, i.ResetUid }).Where(uid => uid > 0).ToHashSet();
         foreach (var item in items.Where(i => !i.Hide && !partOfAnother.Contains(i.Uid)))
         {
             var present = own.Where(b => b.Id == item.Uid).OrderByDescending(b => b.Stacks).ThenByDescending(b => b.EndsAtMs).FirstOrDefault();

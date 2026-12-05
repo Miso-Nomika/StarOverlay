@@ -126,8 +126,11 @@ public sealed partial class GameCapture
         {
             try
             {
-                var request = UseSlotRequest.Parser.ParseFrom(Unwrap(payload));
-                Diag($"UseSlot slot {request.SlotId} {DescribeExtra(request.ExtraData.ToByteArray())}");
+                var body = Unwrap(payload);
+                var request = UseSlotRequest.Parser.ParseFrom(body);
+                var extraBytes = request.ExtraData.ToByteArray();
+                // every field of the extra data (also the ones without a known meaning) and the whole request as bytes, to compare two uses byte by byte
+                Diag($"UseSlot slot {request.SlotId} {DescribeExtra(extraBytes)} | fields {DescribeFields(extraBytes)} | request {request} | bytes {Convert.ToHexString(body)}");
             }
             catch (Exception)
             {
@@ -181,6 +184,49 @@ public sealed partial class GameCapture
         }
     }
 
+    /// <summary>Every field of a protocol buffer message without a schema: "f2=1420 f5=0x490040 f7=[len 20] ..." (varints in decimal and hex, fixed32 as a float, fixed64 as a number, a length-delimited field as its bytes).</summary>
+    static string DescribeFields(byte[] data)
+    {
+        try
+        {
+            var text = new System.Text.StringBuilder();
+            var at = 0;
+            while (at < data.Length)
+            {
+                var key = ReadVarint(data, ref at);
+                var field = (int)(key >> 3);
+                switch ((int)(key & 7))
+                {
+                    case 0:
+                        var number = ReadVarint(data, ref at);
+                        text.Append($"f{field}={number}(0x{number:X}) ");
+                        break;
+                    case 1:
+                        text.Append($"f{field}=i64:{BitConverter.ToInt64(data, at)} ");
+                        at += 8;
+                        break;
+                    case 2:
+                        var length = (int)ReadVarint(data, ref at);
+                        text.Append($"f{field}=[{Convert.ToHexString(data, at, length)}] ");
+                        at += length;
+                        break;
+                    case 5:
+                        text.Append($"f{field}=f32:{BitConverter.ToSingle(data, at):0.###} ");
+                        at += 4;
+                        break;
+                    default:
+                        return text + "(unknown wire type)";
+                }
+            }
+
+            return text.ToString().TrimEnd();
+        }
+        catch (Exception)
+        {
+            return "(unreadable)";
+        }
+    }
+
     /// <summary>Field 7 is itself a message of four fixed32 floats (fields 1 to 4: position x, y, z and direction).</summary>
     static string DescribePosition(byte[] data, int start, int length)
     {
@@ -215,7 +261,7 @@ public sealed partial class GameCapture
 
     void DiagLine(string text)
     {
-        if (_targetDiagLines >= 2000) return;
+        if (!PacketDebug.Active || _targetDiagLines >= 2000) return; // the development logs are written only while the packet viewer is on
         _targetDiagLines++;
         try
         {
@@ -266,7 +312,7 @@ public sealed partial class GameCapture
 
     void DiagTarget(int key, int targetId, int nums, int complete, bool live, string why)
     {
-        if (_targetDiagLines >= 2000) return;
+        if (!PacketDebug.Active || _targetDiagLines >= 2000) return;
         _targetDiagLines++;
         try
         {
@@ -323,7 +369,7 @@ public sealed partial class GameCapture
     {
         lock (TornadoGate)
         {
-            if (_tornadoLines >= 3000) return;
+            if (!PacketDebug.Active || _tornadoLines >= 3000) return;
             _tornadoLines++;
             var bytes = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:HH:mm:ss.fff} [service] {text}{Environment.NewLine}");
             for (var attempt = 0; attempt < 5; attempt++)
@@ -353,7 +399,7 @@ public sealed partial class GameCapture
     /// <summary>Development log of what the client sends when a skill is used (UseSkill with the position, UseSlot): %LOCALAPPDATA%\StarOverlay\packet-diag.txt, at most 3000 lines per run of the service.</summary>
     static void Diag(string text)
     {
-        if (_diagLines >= 3000) return;
+        if (!PacketDebug.Active || _diagLines >= 3000) return;
         _diagLines++;
         try
         {

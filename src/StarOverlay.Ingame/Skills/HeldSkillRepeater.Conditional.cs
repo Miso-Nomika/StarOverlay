@@ -1,0 +1,202 @@
+﻿using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using Panda.ZGame;
+using Panda.ZInput;
+using StarOverlay.Ingame.Protocol;
+using UnityEngine;
+
+namespace StarOverlay.Ingame.Skills;
+
+static partial class HeldSkillRepeater
+{
+    /// <summary>"If skill D (a derived form) is showing in its slot, a press of skill A (any of its forms) is turned into a press of that slot."</summary>
+    sealed class Rule
+    {
+        public int Buff; // a rule by a buff: only while the player's own character has this buff (its table id); 0: a rule by a skill
+        public int Stacks = 1; // ... with at least this many stacks
+        public List<int> D = new(); // the skills that may go out in place of A, in the order they are tried (a rule by a skill has one; a rule by a buff may list a skill and its derived form)
+        public HashSet<int> A = new();
+    }
+
+    static List<Rule> _rules = new();
+
+    static bool _firingCondition;  // our own fire of a condition skill runs: the patches let it through (they must not learn from it or hold a key for it)
+
+    /// <summary>
+    /// What became of the condition skill D fired in place of a key. A D that the pre-check (<see cref="ConditionReady"/>) turns down is no D at all: the rule is skipped and the next rule or the skill itself goes out.
+    /// What is kept here is for a D that the pre-check let through but the game then turned down (a skill running in that frame, or the pre-check could not ask): the key is tried again at the next frame and the skill
+    /// does not take its place, but only for a second; a D the game has not taken for a whole second lets the skill go.
+    /// </summary>
+    static class Cond
+    {
+        public static bool Tried;      // a condition skill was fired instead of the skill that was about to go out (in the try that is made now)
+        public static bool Fired;      // ... and the game took it
+        static float _failSince;       // since when the game has turned the condition skill down in a row (0: it has not)
+        static float _lastTryAt;       // when a condition skill was last fired (a turned-down streak that is older than half a second is over)
+
+        /// <summary>Notes the game's answer to a fired D; true when the game has turned D down for over a second in a row, so the skill may go out.</summary>
+        public static bool GaveUp(bool taken, float now)
+        {
+            if (now - _lastTryAt > 0.5f) _failSince = 0f; // the turned-down tries must follow each other: an old one does not count
+            _lastTryAt = now;
+            if (taken)
+            {
+                _failSince = 0f;
+                return false;
+            }
+
+            if (_failSince == 0f)
+            {
+                _failSince = now;
+                return false;
+            }
+
+            return now - _failSince > 1f;
+        }
+    }
+
+    static int _slotScanFrame = -1;
+    static readonly Dictionary<int, SkillControlData> _slotShown = new(); // skill number to the data of the first slot (1 to 12) that shows it, as of the frame of the last scan
+
+    static List<Rule> ParseRules(List<string> lines)
+    {
+        var rules = new List<Rule>();
+        foreach (var line in lines ?? new List<string>())
+        {
+            // "d1,d2:a1,a2": the skills D in their order (a rule by a skill has one), then the skills A
+            var colon = line.IndexOf(':');
+            if (colon <= 0) continue;
+            var rule = new Rule();
+            foreach (var part in line.Substring(0, colon).Split(','))
+                if (int.TryParse(part, out var d) && d > 0 && !rule.D.Contains(d)) rule.D.Add(d);
+            foreach (var part in line.Substring(colon + 1).Split(','))
+                if (int.TryParse(part, out var a) && a > 0) rule.A.Add(a);
+            if (rule.D.Count > 0 && rule.A.Count > 0) rules.Add(rule);
+        }
+
+        return rules;
+    }
+
+    /// <summary>
+    /// The skill data of a condition skill, found by its skill number: the data of the slot that shows that skill now (it shows in one of the slots 1 to 12 while it can be used), and whether the
+    /// game would take it now (the game's own check: cooldown, resources, another skill running). No key and no slot number is looked at.
+    /// </summary>
+    static bool SafeSky(SkillControlData data)
+    {
+        try
+        {
+            return data != null && data.CanPlayInSky;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    static bool ConditionReady(int id, out SkillControlData data, out ZSkillInputMgr mgr)
+    {
+        data = null;
+        mgr = null;
+        try
+        {
+            if (!StarOverlay.Ingame.Ui.GameLua.Ready) return false;
+            var comp = StarOverlay.Ingame.Targeting.TargetAssistBridge.Manager()?.PlayerEnt?.SkillInputComp;
+            if (comp == null) return false;
+            mgr = comp.SkillInputMgr;
+            if (_slotScanFrame != Time.frameCount)
+            {
+                // the slots are read once per frame, whatever the number of rules and skills D that ask
+                _slotShown.Clear();
+                for (var slot = 1; slot <= 12; slot++)
+                    if (comp.dataMgr_.TryGetSkillDataBySlotId(slot, out var shown) && shown != null) _slotShown.TryAdd(RowId(shown), shown);
+                _slotScanFrame = Time.frameCount;
+            }
+
+            _slotShown.TryGetValue(id, out data);
+            if (data == null || mgr == null) return false;
+            bool usable;
+            try
+            {
+                usable = mgr.checkSkillCanUsed(data);
+            }
+            catch (Exception)
+            {
+                usable = true; // the game could not be asked: the fire itself finds out (see Cond)
+            }
+
+            DevConditionReady(id, data, usable);
+            return usable;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The skill <paramref name="aData"/> is about to go out (a key press or a repeat): when its skill number is the A of a rule and the condition skill D of that rule can be used now, D is
+    /// fired in its place by its skill number and A is not (true). Everything is by skill number: no key, slot or key event is involved, so a held key and a fast clicking behave alike.
+    /// D turned down for a moment (another skill is running) is tried again by the caller, A does not take its place; only a D that the game has not taken for a whole second lets A go.
+    /// </summary>
+    static bool TryConditionFire(SkillControlData aData)
+    {
+        if (_firingCondition || !_active || _rules.Count == 0 || aData == null) return false; // the rules belong to "연속 입력"
+        var idA = RowId(aData);
+        if (idA <= 0) return false;
+        var ruleIndex = -1;
+        foreach (var rule in _rules)
+        {
+            ruleIndex++;
+            if (!rule.A.Contains(idA)) continue;
+            var stacks = rule.Buff > 0 ? BuffStacks(rule.Buff) : 0;
+            if (rule.Buff > 0 && stacks < rule.Stacks) // a rule by a buff: only while the character has it (with enough stacks) at this press
+            {
+                DevConditionRule(idA, ruleIndex, rule, stacks, 0);
+                continue;
+            }
+
+            // the first of the rule's skills D (in their order) that shows in a slot and can be used now: a skill and its derived form take turns as the slot changes
+            SkillControlData dData = null;
+            ZSkillInputMgr mgr = null;
+            var idD = 0;
+            foreach (var d in rule.D)
+            {
+                if (!ConditionReady(d, out dData, out mgr)) continue;
+                idD = d;
+                break;
+            }
+
+            DevConditionRule(idA, ruleIndex, rule, stacks, idD);
+            if (idD == 0) continue;
+            var fired = false;
+            _firingCondition = true;
+            try
+            {
+                fired = mgr.FirePlaySkillEvent(dData, true, false, false);
+            }
+            finally
+            {
+                _firingCondition = false;
+            }
+
+            _slotScanFrame = -1; // a skill went out: the slots may differ now
+            if (fired) Report(idD);
+            if (Cond.GaveUp(fired, Time.realtimeSinceStartup))
+            {
+                DevConditionGiveUp(idD, idA);
+                DevConditionOutcome(idA, "gave up: the game has turned the condition skill " + idD + " down for over a second, the skill goes out as itself");
+                return false;
+            }
+
+            Cond.Tried = true;
+            Cond.Fired = fired;
+            DevConditionFired(idA, idD, fired, dData, aData);
+            DevConditionOutcome(idA, "the condition skill " + idD + " goes out in place (the game took it: " + fired + ")");
+            return true;
+        }
+
+        DevConditionOutcome(idA, "no rule gave a condition skill: the skill goes out as itself");
+        return false;
+    }
+}

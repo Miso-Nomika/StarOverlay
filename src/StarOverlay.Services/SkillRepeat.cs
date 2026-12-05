@@ -137,6 +137,12 @@ public static class SkillRepeat
         }
     }
 
+    /// <summary>Forgets the skills pressed (the spec changed: they are no skills of the new one). Nothing that was set (the skills to repeat, the rules) is touched.</summary>
+    public static void ClearPressed()
+    {
+        lock (Gate) Pressed.Clear();
+    }
+
     /// <summary>For tests: forget everything.</summary>
     public static void Reset()
     {

@@ -5,14 +5,16 @@ namespace StarOverlay.PartyJoin;
 
 public sealed class PartyJoinPlugin : IPlugin
 {
-    public PluginInfo Info { get; } = new("party.join", "파티가입", "0.4.12");
+    public PluginInfo Info { get; } = new("party.join", "파티가입", "0.4.13");
 
     public void Load(IPluginContext context)
     {
         context.Ui.SetDefaultSize(0.2189583, 0.1287037);
         context.Controls.UseFrameButton(0, "\U0001F5D1\uFE0F", press: LiveParty.Clear);
         context.Controls.UseFrameButton(1, "\u2699\uFE0F", opensSettings: true);
+        context.Controls.AddGroup("group-list", "목록");
         context.Controls.AddText("row-height", "줄 높이", DefaultRowHeight.ToString(CultureInfo.InvariantCulture), MinRowHeight, MaxRowHeight);
+        context.Controls.Hint("row-height", "신청 목록 한 줄의 높이입니다. 글자와 수락·거절 버튼도 함께 커집니다");
         context.Ui.AddList("party.join.rows", Rows, "가입 신청 없음", () => RowHeight(context));
         LiveParty.SetActive(true); // the agent reads the master scores and hands accept and reject to the game
     }

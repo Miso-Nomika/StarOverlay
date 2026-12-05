@@ -7,17 +7,6 @@ New-Item -ItemType Directory -Force $out | Out-Null
 
 function New-Canvas { $b = New-Object Drawing.Bitmap 64, 64; $g = [Drawing.Graphics]::FromImage($b); $g.SmoothingMode = 'AntiAlias'; $g.Clear([Drawing.Color]::Transparent); return @($b, $g) }
 
-# pin: a tilted push pin
-$b, $g = New-Canvas
-$white = [Drawing.Brushes]::White
-$g.TranslateTransform(32, 32); $g.RotateTransform(35); $g.TranslateTransform(-32, -32)
-$g.FillEllipse($white, 20, 6, 24, 14)                       # head
-$g.FillPolygon($white, @([Drawing.Point]::new(24,16), [Drawing.Point]::new(40,16), [Drawing.Point]::new(44,34), [Drawing.Point]::new(20,34))) # body
-$g.FillRectangle($white, 14, 33, 36, 6)                     # collar
-$pen = New-Object Drawing.Pen ([Drawing.Color]::White), 4; $pen.StartCap = 'Round'; $pen.EndCap = 'Round'
-$g.DrawLine($pen, 32, 39, 32, 58)                           # needle
-$b.Save((Join-Path $out 'pin.png'), [Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $b.Dispose()
-
 # reset: a circular arrow
 $b, $g = New-Canvas
 $pen = New-Object Drawing.Pen ([Drawing.Color]::White), 7; $pen.StartCap = 'Round'; $pen.EndCap = 'Flat'

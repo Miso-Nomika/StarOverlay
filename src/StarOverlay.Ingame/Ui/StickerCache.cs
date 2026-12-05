@@ -103,11 +103,14 @@ static class StickerCache
 #endif
 
     /// <summary>Development log (bpsr\state\sticker-diag.txt). A release build (DEV_TOOLS is not defined) has neither the calls nor the writer.</summary>
+    /// <summary>Development build: whether the development logs (sticker-diag.txt, tornado-diag.txt) are written; the service turns it on only while the packet viewer plugin is on.</summary>
+    internal static volatile bool DevLogActive;
+
     [System.Diagnostics.Conditional("DEV_TOOLS")]
     internal static void Diag(string text)
     {
 #if DEV_TOOLS
-        if (text == _lastDiag || _diagBlocks >= 1500) return;
+        if (!DevLogActive || text == _lastDiag || _diagBlocks >= 1500) return;
         _lastDiag = text;
         _diagBlocks++;
         var folder = System.IO.Path.Combine(Plugin.GameRoot, "bpsr", "state");

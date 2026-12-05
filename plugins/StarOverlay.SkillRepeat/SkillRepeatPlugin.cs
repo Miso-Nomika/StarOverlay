@@ -24,19 +24,39 @@ public sealed class SkillRepeatPlugin : IPlugin
     private Timer? _poll;
     private readonly object _gate = new(); // the timer tick and Unload: once unloaded, a tick no longer writes the skills and the rules back
     private volatile bool _stopped;
+    private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.12");
+    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.13");
 
     public void Load(IPluginContext context)
     {
         _context = context;
         var library = Path.Combine(context.PluginDirectory, "assets", "library");
-        var model = _model = new RepeatModel(key => context.Settings.Get(key), (key, value) => context.Settings.Set(key, value), library);
+        // the skills, their forms and the two kinds of rules are kept per spec ("자동 프리셋"); the rest of the settings are common
+        var presets = new SpecPresets(context.Settings, RepeatModel.OnKey, RepeatModel.SeenKey, RepeatModel.ShownKey, RuleModel.SettingKey, BuffRuleModel.SettingKey);
         RuleModel.MoveOld(key => context.Settings.Get(key), (key, value) => context.Settings.Set(key, value),
             () => JsonPluginSettings.Open(context.GameDirectory, "target.assist").Get(RuleModel.OldKey)); // the rules kept by "전투 개선" before they moved here (taken once)
-        var rules = _rules = new RuleModel(key => context.Settings.Get(key), (key, value) => context.Settings.Set(key, value), RecentSkills);
-        var buffRules = _buffRules = new BuffRuleModel(key => context.Settings.Get(key), (key, value) => context.Settings.Set(key, value), RecentSkills, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        presets.Refresh();
+        var model = _model = new RepeatModel(presets.Read, presets.Write, library);
+        // the skill choices of both kinds of rules come from the list above (per spec, kept over a restart): one source for the three
+        var rules = _rules = new RuleModel(presets.Read, presets.Write, model.UsedForms);
+        var buffRules = _buffRules = new BuffRuleModel(presets.Read, presets.Write, model.UsedForms, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        _specChanged = () =>
+        {
+            lock (_gate)
+            {
+                if (_stopped) return;
+                presets.Refresh();
+                model.SpecChanged();
+                Push(); // the new spec's skills and rules reach the agent now
+            }
+        };
+        PlayerSpec.Changed += _specChanged;
         context.Controls.UseFrameButton(0, "⚙️", opensSettings: true);
+        context.Controls.AddGroup("group-spec", "자동 프리셋");
+        context.Controls.AddButton("spec-now", "현재 프리셋", () => { }); // read-only: the button only shows the spec the skills and rules are kept for
+        context.Controls.ButtonText("spec-now", () => PlayerSpec.Current.Length > 0 ? PlayerSpec.Current : "확인 전");
+        context.Controls.Hint("spec-now", "세부직업을 바꾸면 자동으로 바뀝니다");
         context.Controls.AddGroup("group-repeat", "반복 입력");
         context.Controls.AddText(IntervalKey, "반복 간격(ms, 50~500, 25씩)", SkillRepeat.DefaultInterval.ToString(CultureInfo.InvariantCulture), SkillRepeat.MinInterval, SkillRepeat.MaxInterval, IntervalStep);
         context.Controls.Hint(IntervalKey, "꾹 누르는 동안 이 간격마다 스킬을 다시 입력합니다");
@@ -49,8 +69,10 @@ public sealed class SkillRepeatPlugin : IPlugin
         context.Ui.AddLabel("skill.repeat.hint", "연속 입력", Hint);
         context.Ui.AddIcons("skill.repeat.skills", model.Rows, () => 36, () => true, model.Toggle, model.Remove);
         // two editors, each with its own candidates and number input: skills in one, buffs in the other (the buttons above the list switch between them)
-        context.Ui.AddEditor("skill.repeat.rules", "스킬 조건 발동", rules.Rows, rules.Candidates, rules.Apply, "최근 사용한 스킬 (조건 스킬 선택)", "스킬을 한 번 사용하면 여기에 나타납니다", "스킬 ID 입력");
-        context.Ui.AddEditor("skill.repeat.buff-rules", "버프 조건 발동", buffRules.Rows, buffRules.Candidates, buffRules.Apply, "최근 걸린 내 버프 (조건 버프 선택)", "최근 1분 안에 걸린 내 버프가 없습니다", "버프 ID 입력");
+        context.Ui.AddEditor("skill.repeat.rules", "스킬 조건 발동", rules.Rows, rules.Candidates, rules.Apply, "발동할 스킬을 고르세요", "스킬을 한 번 사용하면 여기에 나타납니다", "스킬 ID 입력");
+        context.Ui.AddEditor("skill.repeat.buff-rules", "버프 조건 발동", buffRules.Rows, buffRules.Candidates, buffRules.Apply, "조건이 될 버프를 고르세요", "최근 1분 안에 걸린 내 버프가 없습니다", "버프 ID 입력");
+        context.Ui.HintEditor("skill.repeat.rules", "위에 있을수록 먼저 적용됩니다");
+        context.Ui.HintEditor("skill.repeat.buff-rules", "위에 있을수록 먼저 적용됩니다");
         SkillRepeat.SetActive(true);
         Push();
         _poll = new Timer(_ => Tick(), null, PollMs, PollMs); // a skill just used, a switch or a new interval reaches the agent within a third of a second
@@ -58,6 +80,8 @@ public sealed class SkillRepeatPlugin : IPlugin
 
     public void Unload()
     {
+        if (_specChanged != null) PlayerSpec.Changed -= _specChanged;
+        _specChanged = null;
         lock (_gate) _stopped = true; // waits for a running tick (one Push, short); a later tick writes nothing (the lock is re-entrant, so an Unload from inside a tick does not stall)
         _poll?.Dispose();
         _poll = null;
@@ -86,10 +110,6 @@ public sealed class SkillRepeatPlugin : IPlugin
         SkillRepeat.SetRules(_rules?.Active(), _buffRules?.Active());
         SkillRepeat.Set(_model.OnIds(), Interval(), _context?.Settings.Get(EarlyKey) != "false", EarlyMs()); // all forms of a switched-on skill
     }
-
-    /// <summary>The skills the player used lately (the condition skills and the choices of the rules), the latest first.</summary>
-    private static IReadOnlyList<int> RecentSkills() =>
-        SkillRepeat.RecentlyPressed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), long.MaxValue).Select(pair => pair.Skill).ToList();
 
     private int EarlyMs() =>
         int.TryParse(_context?.Settings.Get(EarlyMsKey), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)

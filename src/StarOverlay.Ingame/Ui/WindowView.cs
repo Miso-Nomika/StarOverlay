@@ -84,10 +84,10 @@ internal sealed class WindowView
         grip.sprite = UiKit.Icon("grip"); // a grey right triangle in the corner
         UiKit.Stretch(grip.gameObject);
 
-        // dragging the header moves the window, dragging the corner resizes it (both only while not pinned)
+        // dragging the header moves the window, dragging the corner resizes it
         UiKit.Drag(_header.transform.Find("Bar").gameObject, delta =>
         {
-            if (_dto == null || _dto.Layout.Pinned) return;
+            if (_dto == null) return;
             _live = LayoutMath.Moved(_live ?? _dto.Layout, delta.x, delta.y);
             ApplyLayout(_live);
         }, () =>
@@ -98,7 +98,7 @@ internal sealed class WindowView
         });
         UiKit.Drag(grip.gameObject, delta =>
         {
-            if (_dto == null || _dto.Layout.Pinned) return;
+            if (_dto == null) return;
             _live = LayoutMath.Resized(_live ?? _dto.Layout, delta.x, delta.y);
             ApplyLayout(_live);
         }, () =>
@@ -260,13 +260,13 @@ internal sealed class WindowView
         UiKit.SetText(_title, dto.Title);
         BuildButtons(dto);
         _body.SetActive(!layout.Collapsed);
-        _handle.SetActive(!layout.Collapsed && !layout.Pinned);
-        // with the header hidden the window is still moved by a small corner handle (the resize triangle stays); the rest lets clicks through
+        _handle.SetActive(!layout.Collapsed);
+        // with the header hidden the window is still moved by a small corner handle (the resize triangle stays); the window stays clickable
         var hidden = layout.HeaderHidden && !layout.Collapsed;
         if (hidden)
         {
             EnsureBareGrip();
-            _bareGrip.SetActive(!layout.Pinned);
+            _bareGrip.SetActive(true);
         }
         else if (_bareGrip != null) _bareGrip.SetActive(false);
         if (!layout.Collapsed) FillBody(dto, layout);
@@ -289,8 +289,8 @@ internal sealed class WindowView
         if (layout.Collapsed && _dto != null) w = CollapsedWidth(_dto);
         UiKit.Place(_window, x, y, w, height);
         _panelGroup.alpha = layout.Opacity / 100f;
-        var hidden = layout.HeaderHidden && !layout.Collapsed; // title and buttons hidden: only the content is drawn and the game gets the clicks
-        _panelGroup.blocksRaycasts = !layout.Pinned; // pinned: clicks go through to the game (also with the header hidden); not pinned: the window can be clicked
+        var hidden = layout.HeaderHidden && !layout.Collapsed; // title and buttons hidden: only the content is drawn
+        _panelGroup.blocksRaycasts = true; // the window can always be clicked
         _header.SetActive(!hidden);
         if (hidden && _bareGrip != null) UiKit.Place(_bareGrip, 0, 0, BareGrip, GripHeight);
         _headerGroup.alpha = Math.Max(0.5f, layout.Opacity / 100f);
@@ -306,7 +306,7 @@ internal sealed class WindowView
 
     void BuildButtons(WindowDto dto)
     {
-        var signature = string.Join("|", dto.FrameButtons.ConvertAll(b => b.Slot + b.Glyph + b.OpensSettings + b.OpensPrompt)) + dto.Layout.Pinned + dto.Layout.Collapsed + dto.Title;
+        var signature = string.Join("|", dto.FrameButtons.ConvertAll(b => b.Slot + b.Glyph + b.OpensSettings + b.OpensPrompt)) + dto.Layout.Collapsed + dto.Title;
         if (signature == _buttonSignature) return;
         _buttonSignature = signature;
         foreach (var button in _buttons) UnityEngine.Object.Destroy(button);
@@ -335,7 +335,7 @@ internal sealed class WindowView
                 // settings and the translation prompt are one "설정" window drawn in the game
                 if (settingsShown) continue;
                 settingsShown = true;
-                settingsCaption = caption; // placed right before the pin, below
+                settingsCaption = caption; // placed right before the fold button, below
             }
             else
             {
@@ -343,17 +343,12 @@ internal sealed class WindowView
             }
         }
 
-        // opacity, then the plugin's own buttons (reset, clear), settings, the pin, and the fold button at the far right
+        // opacity, then the plugin's own buttons (reset, clear), settings, and the fold button at the far right
         if (settingsCaption != null) Add(settingsCaption, () => _root.OpenSettings(Id));
-        Add(Pin, () => _root.Send(new CommandDto { Window = Id, Action = CommandAction.Pin, Value = layout.Pinned ? "false" : "true" }), layout.Pinned ? PinOn : Button);
         Add("icon:collapse", () => _root.Send(new CommandDto { Window = Id, Action = CommandAction.Collapse, Value = "true" }));
 
         PlaceButtons(LayoutMath.ToReferencePixels(layout).W);
     }
-
-    const string Pin = "icon:pin"; // drawn as an image: the game font has no emoji
-
-    static readonly Color PinOn = new(0.2f, 0.5f, 0.38f, 1f);
 
     void Add(string caption, Action click, Color? color = null)
     {
@@ -368,7 +363,6 @@ internal sealed class WindowView
 
     static string IconWords(string icon) => icon switch
     {
-        "pin" => "고정",
         "reset" => "초기화",
         "settings" => "설정",
         "trash" => "비움",
@@ -575,7 +569,7 @@ internal sealed class WindowView
                         _footTime ??= UiKit.Text("FootTime", _body.transform, 13, Color.white, TextAlignmentOptions.MidlineRight);
                         _footPlace.fontSize = _footTime.fontSize = Math.Max(10, size - 2);
                         var timeWidth = Math.Max(60, widget.Elapsed.Length * size * 0.7);
-                        var resetFrame = layout.HeaderHidden && !layout.Collapsed && !layout.Pinned ? dto.FrameButtons.Find(frame => Caption(frame) == "icon:reset") : null;
+                        var resetFrame = layout.HeaderHidden && !layout.Collapsed ? dto.FrameButtons.Find(frame => Caption(frame) == "icon:reset") : null;
                         var resetRoom = resetFrame != null ? FootResetWidth + 4 : 0; // the clock moves left and the button takes its place
                         UiKit.Place(_footPlace.gameObject, 4, bodyHeight - footerHeight + FootDrop, Math.Max(10, bodyWidth - timeWidth - GripRoom - resetRoom - 8), footerHeight);
                         UiKit.Place(_footTime.gameObject, bodyWidth - timeWidth - GripRoom - resetRoom, bodyHeight - footerHeight + FootDrop, timeWidth, footerHeight); // left of the resize triangle
@@ -616,7 +610,7 @@ internal sealed class WindowView
                         }
 
                         var stripView = ListViewport(y + head, bodyWidth, room);
-                        y += _strip.Apply(widget, y, listWidth, _scroll, room, stripView);
+                        y += _strip.Apply(widget, y, listWidth, _scroll, room, stripView, layout.HeaderHidden ? BareGrip - Pad : 0); // the column title steps right of the move handle
                     }
                     else
                     {
