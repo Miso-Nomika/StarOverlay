@@ -6,6 +6,7 @@ using Panda.ZGame;
 using Panda.ZInput;
 using StarOverlay.Ingame.Protocol;
 using UnityEngine;
+using static StarOverlay.Ingame.Skills.SkillGame;
 
 namespace StarOverlay.Ingame.Skills;
 
@@ -15,11 +16,9 @@ static partial class HeldSkillRepeater
     static int _earlyCalls;
     static long _earlyTicks;
     static float _earlyLogAt;
-    static string _lastAirLog = "";
     static string _lastReadyLog = "";
-    static string _fireBefore = "";
-    static float _playWindowUntil;               // after an air skill was fired the game's play steps are logged for 1.5 s
-    static float _airWaitSince;
+    static float _playWindowUntil;               // the game's play steps are logged until then (after a skill of "전투 개선"'s lists was fired, or a watched skill started)
+    static System.Reflection.MethodInfo _inSkyMethod;
 
     sealed partial class KeyWatch
     {
@@ -45,7 +44,7 @@ static partial class HeldSkillRepeater
 
     static bool _playLogPatched;
 
-    /// <summary>Development build: the read-only hooks of the play log (skill use, stages, the stage conditions, hits). Put in with the air hooks, or as soon as "연속 입력" or "전투 개선" is on, so that 찰나 (1424) is logged without an air list.</summary>
+    /// <summary>Development build: the read-only hooks of the play log (skill use, stages, the stage conditions, hits). Put in with the press hooks, as soon as "연속 입력" or "전투 개선" is on, so that 찰나 (1424) is logged without an air list.</summary>
     static partial void PatchPlayLog()
     {
         if (_playLogPatched) return;
@@ -83,6 +82,18 @@ static partial class HeldSkillRepeater
                 }
             }
 
+            try
+            {
+                // the game's answer to a fire (a press, our repeat, a condition skill): after the prefixes of "연속 입력" and "전투 개선"
+                var fire = AccessTools.Method(typeof(ZSkillInputMgr), "FirePlaySkillEvent");
+                if (fire != null) harmony.Patch(fire, postfix: new HarmonyMethod(typeof(HeldSkillRepeater), nameof(AfterFire)));
+                installed += fire == null ? " FirePlaySkillEvent=missing" : " FirePlaySkillEvent=in";
+            }
+            catch (Exception e)
+            {
+                installed += $" FirePlaySkillEvent=failed({e.Message})";
+            }
+
             foreach (var (name, handler) in new[] { ("conditionIsInAir", nameof(LogStageInAir)), ("conditionIsInGround", nameof(LogStageInGround)) })
             {
                 try
@@ -95,7 +106,7 @@ static partial class HeldSkillRepeater
                         continue;
                     }
 
-                    harmony.Patch(condition, postfix: new HarmonyMethod(typeof(HeldSkillRepeater), handler));
+                    harmony.Patch(condition, postfix: new HarmonyMethod(typeof(HeldSkillRepeater), handler) { priority = Priority.Last }); // the final answer: after CombatForms' change of "on the ground" (Priority.First)
                     installed += $" {name}=in";
                 }
                 catch (Exception e)
@@ -137,14 +148,6 @@ static partial class HeldSkillRepeater
                 ("Panda.ZGame.PlayerCtrlComp", "OnStateChanged", nameof(LogGateStateChanged), false),
                 ("Panda.ZGame.ZSkillInputMgr", "checkCantInput", nameof(LogGateCantInput), true),
                 ("Panda.ZGame.ZSkillInputMgr", "checkSkillCanUsed", nameof(LogGateCanUsed), true),
-                // what plays the motion (비범한 풍모 진단)
-                ("Panda.ZGame.CharCtrlCompBase", "doPreviewSkill", nameof(LogPreview), false),
-                ("Panda.ZGame.CharCtrlCompBase", "useSkillByServer", nameof(LogByServer), false),
-                ("Panda.ZGame.CtrlSkillComp", "Init", nameof(LogSkillCompInit), false),
-                ("Panda.ZGame.CtrlSkillComp", "UnInit", nameof(LogSkillCompUnInit), false),
-                ("Panda.ZGame.CtrlSkillComp", "exitStageMotion", nameof(LogExitMotion), false),
-                ("Panda.ZGame.CtrlCompBase", "ForceSwitchState", nameof(LogForceState), false),
-                ("Panda.ZGame.ZSkillShow", "StopSkill", nameof(LogShowStop), false),
                 // when a buff reaches the player: the server's (BuffComp.OnAddBuff) and a buff the client adds by itself (ClientBuffComp.AddBuff), against the stage clock
                 ("Panda.ZGame.BuffComp", "OnAddBuff", nameof(LogServerBuff), false),
                 ("Panda.ZGame.ClientBuffComp", "AddBuff", nameof(LogClientBuff), false),
@@ -179,26 +182,8 @@ static partial class HeldSkillRepeater
         }
     }
 
-    /// <summary>What the game says about the skill data and the player at this moment (to see what decides the sky form): the data's own sky flag, the player in the air, the sky combo id.</summary>
-    static string FireState(ZSkillInputMgr mgr, SkillControlData data)
-    {
-        try
-        {
-            _inSkyMethod ??= AccessTools.Method(typeof(ZSkillInputMgr), "playerIsInSky");
-            var inSky = _inSkyMethod != null && (bool)_inSkyMethod.Invoke(mgr, null);
-            var combo = AccessTools.Method(typeof(ZSkillInputMgr), "get_skyComboSkillId_")?.Invoke(mgr, null);
-            var row = typeof(SkillControlData).GetProperty("SkillRow")?.GetValue(data);
-            var minHeight = row?.GetType().GetProperty("PlayInSkyHeight")?.GetValue(row);
-            return $"data sky flag {data.CanPlayInSky}, game says in the air {inSky}, sky combo id {combo}, table height for the sky form {minHeight}";
-        }
-        catch (Exception e)
-        {
-            return "unreadable: " + e.Message;
-        }
-    }
-
     /// <summary>Development log of what the game does after a skill was sent (read only): the game tells the skill use succeeded, and the skill stage of the player starts.</summary>
-    static string PlayState()
+    internal static string PlayState()
     {
         try
         {
@@ -236,15 +221,21 @@ static partial class HeldSkillRepeater
 
     static bool InPlayWindow() => Time.realtimeSinceStartup <= _playWindowUntil;
 
+    /// <summary>The play log is open for the next <paramref name="seconds"/> (CombatForms: a skill of its lists was fired).</summary>
+    internal static void OpenPlayWindow(float seconds)
+    {
+        _playWindowUntil = Time.realtimeSinceStartup + seconds;
+        _conditionLogs = 0;
+    }
+
     static void LogUseSuccess(int __0)
     {
         if (InPlayWindow()) PlayLog($"play: the game says the skill use succeeded: {__0}; {PlayState()}");
     }
 
-    // the skills whose plays are always logged, and their stage groups: 찰나 (which stage makes a tornado), 공중 반격 (why its follow-up does not come out at low 용기), 비범한 풍모 (what a press of it calls;
-    // its stage group 142001 is taken by the pattern of the other two, skill * 100 + 1)
-    static readonly HashSet<int> WatchSkills = new() { 1424, 1419, 1420 };
-    static readonly HashSet<int> WatchStages = new() { 142401, 141901, 142001 };
+    // the skills whose plays are always logged, and their stage groups: 찰나 (which stage makes a tornado), 공중 반격 (why its follow-up does not come out at low 용기)
+    static readonly HashSet<int> WatchSkills = new() { 1424, 1419 };
+    static readonly HashSet<int> WatchStages = new() { 142401, 141901 };
     const int FightResCondition = 106;   // Zproto.EConditionType.Condition_FightRes
     static readonly string[] CompareNames = { "ENone", "EEqual", "EUnequal", "EGreater", "EGreaterAndEqual", "ELess", "ELessAndEqual" }; // Zproto.ECompareType
 
@@ -330,7 +321,7 @@ static partial class HeldSkillRepeater
     }
 
     /// <summary>One line of the play log: into sticker-diag.txt and into %LOCALAPPDATA%\StarOverlay\tornado-diag.txt (the file the service writes the hits of 찰나 and the tornadoes to, so both are in one file by the clock).</summary>
-    static void PlayLog(string text)
+    internal static void PlayLog(string text)
     {
         StarOverlay.Ingame.Ui.StickerCache.Diag(text + (char)10);
         TornadoLine(text);
@@ -395,19 +386,6 @@ static partial class HeldSkillRepeater
     static float _stageEnteredAt;
     static readonly Dictionary<Type, System.Reflection.PropertyInfo[]> _props = new();
     static readonly HashSet<string> _skipProps = new() { "Pointer", "ObjectClass", "WasCollected", "isWrapped", "pooledPtr" };
-
-    static bool IsPlayer(ZEntity entity)
-    {
-        try
-        {
-            var player = StarOverlay.Ingame.Targeting.TargetAssistBridge.Manager()?.PlayerEnt;
-            return entity != null && player != null && entity.Pointer == player.Pointer;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
 
     static object Prop(object o, string name)
     {
@@ -648,13 +626,6 @@ static partial class HeldSkillRepeater
     {
         if (!OwnedByPlayer(__instance)) return;
         var data = __1 == null ? 0 : RowId(__1);
-        if (data == DirectSkill && !_directCalling)
-        {
-            // the game's own call for 비범한 풍모: kept, so the next key press can make the same call itself
-            _directCtrl = __instance;
-            _directSlot = __0;
-            _directArgs = new[] { __2, __3, __4, __5, __6 };
-        }
 
         if (__0 >= 6 && data > 0 && !WatchSkills.Contains(data))
         {
@@ -667,7 +638,7 @@ static partial class HeldSkillRepeater
         }
 
         if (WatchSkills.Contains(__0) || WatchSkills.Contains(data)) OpenFlashWindow();
-        if (InPlayWindow()) PlayLog($"play: the player's control plays skill {__0} (data {data}) isActive {__2} noSlot {__3} switchSkill {__4} forceUsed {__5} isIndicator {__6}{(_directCalling ? " (our direct call)" : "")}; fight resource 14011 {FightResource(14011)}; {PlayState()}");
+        if (InPlayWindow()) PlayLog($"play: the player's control plays skill {__0} (data {data}) isActive {__2} noSlot {__3} switchSkill {__4} forceUsed {__5} isIndicator {__6}; fight resource 14011 {FightResource(14011)}; {PlayState()}");
         if (GateOpen()) GateLog($"started (UseSkill {__0}, data {data}); {PlayerState(__instance)}");
         _gateUntil = 0f;
         _gateLogs = 0; // every start begins a new count of lines
@@ -812,12 +783,12 @@ static partial class HeldSkillRepeater
 
     static void LogGateSkyComp(object __instance, SkillControlData __0, bool __result)
     {
-        if (GatePlayer(__instance)) GateLog($"PlayerCtrlComp.CheckSkySkill(data {(__0 == null ? 0 : RowId(__0))}) => {__result}{(_spoofInFire ? " (inside the fire of an air/ground-list skill: 땅/공중 형태 answers true)" : "")}");
+        if (GatePlayer(__instance)) GateLog($"PlayerCtrlComp.CheckSkySkill(data {(__0 == null ? 0 : RowId(__0))}) => {__result}{(CombatForms.SpoofInFire ? " (inside the fire of an air/ground-list skill: 땅/공중 형태 answers true)" : "")}");
     }
 
     static void LogGateSkySkill(object __instance, SkillControlData __0, bool __result)
     {
-        if (GatePlayer(__instance)) GateLog($"PlayerCtrlSkill.CheckSkySkill(data {(__0 == null ? 0 : RowId(__0))}) => {__result}{(_spoofInFire ? " (inside the fire of an air/ground-list skill: 땅/공중 형태 answers true)" : "")}");
+        if (GatePlayer(__instance)) GateLog($"PlayerCtrlSkill.CheckSkySkill(data {(__0 == null ? 0 : RowId(__0))}) => {__result}{(CombatForms.SpoofInFire ? " (inside the fire of an air/ground-list skill: 땅/공중 형태 answers true)" : "")}");
     }
 
     static void LogGateCanSwitch(object __instance, int __0, bool __result)
@@ -863,88 +834,6 @@ static partial class HeldSkillRepeater
         if (InPlayWindow() && ((__2 != 0 && __2 == _playerStageUuid) || WatchStages.Contains(__0))) PlayLog($"play: skill show stage effect {__0}, stage {__1}, uuid {__2}, passive {__4}; {PlayState()}");
     }
 
-    // ---- 비범한 풍모 (1420): a key press calls CharCtrlCompBase.UseSkill itself, with the arguments of the game's own last call, to see what starts the motion (development build only) ----
-
-    const int DirectSkill = 1420;
-    static object _directCtrl;     // the player's control whose UseSkill the game called for 1420
-    static int _directSlot;
-    static bool[] _directArgs;     // isActive, noSlot, switchSkill, forceUsed, isIndicator of that call
-    static bool _directCalling;
-    static System.Reflection.MethodInfo _useSkillMethod;
-
-    /// <summary>
-    /// A key press of 1420 (not a repeat) once the game has called UseSkill for it before: UseSkill is called here in place of the game's input path (checkCantInput, checkSkillCanUsed, CanSwitchToSkillState,
-    /// onInputSkill are skipped). Only while the game says the skill can be used (checkSkillCanUsed), so a skill cooling down is not sent to the server.
-    /// </summary>
-    static partial void DevDirectUse(SkillControlData skillEnt, ref bool used)
-    {
-        if (_repeating || !_pressInProgress || skillEnt == null || _directCtrl == null || _directArgs == null) return;
-        if (RowId(skillEnt) != DirectSkill) return;
-        try
-        {
-            var mgr = StarOverlay.Ingame.Targeting.TargetAssistBridge.Manager()?.PlayerEnt?.SkillInputComp?.SkillInputMgr;
-            var usable = mgr != null && mgr.checkSkillCanUsed(skillEnt);
-            if (!usable)
-            {
-                PlayLog($"direct: 1420 pressed, the game says it cannot be used now (checkSkillCanUsed False): not called; {PlayState()}");
-                return;
-            }
-
-            _useSkillMethod ??= AccessTools.Method(typeof(CharCtrlCompBase), "UseSkill");
-            PlayLog($"direct: 1420 pressed: calling CharCtrlCompBase.UseSkill(slot {_directSlot}, data 1420, {string.Join(", ", _directArgs)}) ourselves; {PlayState()}");
-            _directCalling = true;
-            try
-            {
-                _useSkillMethod.Invoke(_directCtrl, new object[] { _directSlot, skillEnt, _directArgs[0], _directArgs[1], _directArgs[2], _directArgs[3], _directArgs[4] });
-            }
-            finally
-            {
-                _directCalling = false;
-            }
-
-            used = true;
-            PlayLog($"direct: UseSkill returned; {PlayState()}");
-        }
-        catch (Exception e)
-        {
-            PlayLog("direct: the call failed: " + (e.InnerException ?? e).Message);
-        }
-    }
-
-    // ---- what plays the motion: the preview and the server request of UseSkill, the skill state's own start and end, the stage motion, the show's stop ----
-
-    static void LogPreview(object __instance, object __0, int __1, bool __2)
-    {
-        if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"motion: CharCtrlCompBase.doPreviewSkill(slot {__1}, noSlot {__2}) param {Value(__0, 1)}; {PlayState()}");
-    }
-
-    static void LogByServer(object __instance, object __0, int __1, bool __2, bool __3)
-    {
-        if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"motion: CharCtrlCompBase.useSkillByServer(slot {__1}, noSlot {__2}, solveRet {__3}) param {Value(__0, 1)}; {PlayState()}");
-    }
-
-    static void LogSkillCompInit(object __instance, Zproto.EActorState __0)
-    {
-        if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"motion: CtrlSkillComp.Init (the skill state starts, from {__0}); {PlayState()}");
-    }
-
-    static void LogSkillCompUnInit(object __instance, Zproto.EActorState __0)
-    {
-        if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"motion: CtrlSkillComp.UnInit (the skill state ends, to {__0}); {PlayState()}");
-    }
-
-    static void LogExitMotion(object __instance)
-    {
-        if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"motion: CtrlSkillComp.exitStageMotion; {PlayState()}");
-    }
-
-    static void LogForceState(object __instance, Zproto.EActorState __0)
-    {
-        if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"motion: CtrlCompBase.ForceSwitchState({__0}) (current {Il2CppName(Prop(__instance, "CurrentCtrlBase"))}); {PlayState()}");
-    }
-
-    const int WatchBuff = 31201; // 비범한 풍모's buff
-
     /// <summary>"N ms after the last stage entered" while the play log is open: to tell which step of a stage the buff came with.</summary>
     static string StageClock() => InPlayWindow() ? $"{(Time.realtimeSinceStartup - _stageEnteredAt) * 1000f:0} ms after the last stage entered" : "outside the play log";
 
@@ -956,7 +845,7 @@ static partial class HeldSkillRepeater
             // Zproto.BuffInfo: BuffUuid 1, BaseId 2, Level 3, HostUuid 4, TableUuid 5, CreateTime 6, FireUuid 7, Layer 8, PartId 9, Count 10, Duration 11
             var id = IntOf(Prop(__0, "BaseId"));
             DevRuleBuff(id, $"buff {id}: the server adds it to the player (layer {Value(Prop(__0, "Layer"), 0)}); the game's own list says {BuffStacks(id)} stack(s) now (before its own update)");
-            if (id == WatchBuff || InPlayWindow())
+            if (InPlayWindow())
                 PlayLog($"buff: the server adds buff {id} to the player (layer {Value(Prop(__0, "Layer"), 0)}, duration {Value(Prop(__0, "Duration"), 0)}, fire uuid {Value(Prop(__0, "FireUuid"), 0)}, create time {Value(Prop(__0, "CreateTime"), 0)}, from appear {__1}), {StageClock()}; {PlayState()}");
         }
         catch (Exception)
@@ -970,16 +859,11 @@ static partial class HeldSkillRepeater
         {
             if (!OwnedByPlayer(__instance)) return;
             DevRuleBuff(__1, $"buff {__1}: the client adds it to the player by itself (life {__3:0.##} s); the game's own list says {BuffStacks(__1)} stack(s) now (before its own update)");
-            if (__1 == WatchBuff || InPlayWindow()) PlayLog($"buff: the client adds buff {__1} to the player by itself (param {__2}, life {__3:0.##} s), {StageClock()}; {PlayState()}");
+            if (InPlayWindow()) PlayLog($"buff: the client adds buff {__1} to the player by itself (param {__2}, life {__3:0.##} s), {StageClock()}; {PlayState()}");
         }
         catch (Exception)
         {
         }
-    }
-
-    static void LogShowStop(Zproto.EActorState __0)
-    {
-        if (InPlayWindow()) PlayLog($"motion: ZSkillShow.StopSkill (to {__0}); {PlayState()}");
     }
 
     static void LogPlayStage(ZEntity __0, int __1, int __2, long __3, bool __5)
@@ -1077,103 +961,23 @@ static partial class HeldSkillRepeater
         }
     }
 
-    static partial void DevCounterFollowUpOff()
-    {
-        PlayLog($"play: 후속 끄기: next stage 3 -> -1; {PlayState()}");
-    }
-
-    static int _formDiagLines;
-    static string _formDiagPath;
-
-    /// <summary>One line of form-diag.txt (%LOCALAPPDATA%\StarOverlay, like condition-diag.txt: the game folder may not be writable): "HH:mm:ss.fff text", at most 3000 lines per run of the game, only while the packet viewer is on.</summary>
-    static void FormLog(string text)
-    {
-        if (!StarOverlay.Ingame.Ui.StickerCache.DevLogActive || _formDiagLines >= 3000) return;
-        _formDiagLines++;
-        try
-        {
-            if (_formDiagPath == null)
-            {
-                var folder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarOverlay");
-                System.IO.Directory.CreateDirectory(folder);
-                _formDiagPath = System.IO.Path.Combine(folder, "form-diag.txt");
-            }
-
-            var bytes = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:HH:mm:ss.fff} {text}{Environment.NewLine}");
-            using var file = new System.IO.FileStream(_formDiagPath, System.IO.FileMode.Append, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
-            file.Write(bytes, 0, bytes.Length);
-        }
-        catch (Exception)
-        {
-        }
-    }
-
-    static float _formUseAt;
-    static int _formUseId;
-    static string _formUseKind = "";
-    static bool _formUseOwn;
-    static int _formChecks;
-    static int _formChanged;
-
-    /// <summary>
-    /// 땅/공중 진단 (written only while the packet viewer is on, into %LOCALAPPDATA%\StarOverlay\form-diag.txt, lines starting "form:"): the game really started a skill of the air or ground list. The line says how many checks of "on the ground"
-    /// the previous such skill had and how many of them were changed, so a skill whose window got no check (or whose check came after the window) shows up. Also the lists the plugin gave, to see a stale list after a spec change.
-    /// </summary>
-    static partial void DevFormUse(object instance, int id, bool air, bool ground)
-    {
-        if (!StarOverlay.Ingame.Ui.StickerCache.DevLogActive) return;
-        try
-        {
-            var own = OwnedByPlayer(instance);
-            var previous = _formUseId > 0 ? $"; the one before (skill {_formUseId}, {_formUseKind}): {_formChecks} checks of the player, {_formChanged} changed" : "";
-            var kind = air ? "air list (sky form)" : ground ? "ground list (ground form)" : "?";
-            FormLog($"form: t {Time.realtimeSinceStartup:0.000} UseSkill {id} by {(own ? "the player" : "another entity")}: {kind}; window {(own ? "opened " + (int)(WindowSeconds * 1000) + " ms" : "not opened (not the player)")}; air list {_airSkills.Count}, ground list {_groundSkills.Count}{previous}");
-            _formUseAt = Time.realtimeSinceStartup;
-            _formUseId = id;
-            _formUseKind = kind;
-            _formUseOwn = own;
-            _formChecks = 0;
-            _formChanged = 0;
-        }
-        catch (Exception)
-        {
-        }
-    }
-
-    /// <summary>
-    /// A call of the game's "is the entity on the ground" for the player in the 0.5 s after such a skill started: when it came after UseSkill, what the game answered, whether the answer was changed (the one change of the window), and the window
-    /// state at that call. A skill played in the wrong form shows as a first call that is "window ran out" or "no window", or a change that went to an earlier call than the stage check.
-    /// </summary>
-    static partial void DevFormCheck(ZEntity entity, bool original, bool changed, string window)
-    {
-        if (!StarOverlay.Ingame.Ui.StickerCache.DevLogActive || _formUseId <= 0) return;
-        try
-        {
-            var now = Time.realtimeSinceStartup;
-            if (now - _formUseAt > 0.5f || !IsPlayer(entity)) return;
-            _formChecks++;
-            if (changed) _formChanged++;
-            FormLog($"form: t {now:0.000} +{(now - _formUseAt) * 1000f:0} ms after UseSkill {_formUseId}: the player's on-the-ground check #{_formChecks}: game said {original}, answered {(changed ? !original : original)}{(changed ? " (CHANGED)" : "")}; {(window.Length > 0 ? window : "-")}; {PlayState()}");
-        }
-        catch (Exception)
-        {
-        }
-    }
-
-    static partial void DevStageOnGround(bool toAir)
-    {
-        PlayLog($"play: the stage condition 'on the ground' was answered {(toAir ? "no" : "yes")} for the player (땅/공중 형태 flipped the game's answer)");
-    }
-
-    static partial void DevAfterFire(SkillControlData skillEnt, bool __result)
+    /// <summary>The game's answer to a fire (a postfix of FirePlaySkillEvent, development build only).</summary>
+    static void AfterFire(SkillControlData skillEnt, bool __result)
     {
         if (_pressInProgress && !_repeating && !_firingCondition) StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: the game's answer to the press of skill {RowId(skillEnt)}: took {__result}{(char)10}");
         if (GateOpen()) GateLog($"FirePlaySkillEvent(data {RowId(skillEnt)}) returned {__result}; {PlayerState(_playerCtrl)}");
     }
 
-    static partial void DevAfterFireAir(ZSkillInputMgr __instance, SkillControlData skillEnt, bool __result)
+    static bool SafeSky(SkillControlData data)
     {
-        StarOverlay.Ingame.Ui.StickerCache.Diag($"air: the skill {RowId(skillEnt)} was fired; the game asked whether it may be played in the air {_checkAsked}x (it said {(_checkAsked > 0 ? _checkWas.ToString() : "-")}); the game took it {__result}; before: {_fireBefore}; after: {FireState(__instance, skillEnt)}{(char)10}");
+        try
+        {
+            return data != null && data.CanPlayInSky;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     // ---- 조건부 발동 진단: why the pressed skill went out instead of the condition skill (written only while the packet viewer is on) ----
@@ -1268,6 +1072,22 @@ static partial class HeldSkillRepeater
 
     static partial void DevConditionOutcome(int idA, string outcome) => CondLog($"press of skill {idA} ({(_repeating ? "repeat" : _pressInProgress ? "key press" : "other")}): {outcome}");
 
+    /// <summary>A waits for the D of a new buff: what the game says of D (to see why it turns D down, if the wait was wrong).</summary>
+    static partial void DevConditionWait(int idA, int idD)
+    {
+        var flags = "unreadable";
+        try
+        {
+            if (_slotShown.TryGetValue(idD, out var data) && data != null)
+                flags = $"cd {data.IsInSkillCd}, click cd {data.IsInClickCd}, slot cd {data.SlotIsInCD()}, disabled {data.IsDisable}, silent {data.IsSilent()}, resources {data.CheckSkillResCanUsed(out _)}, max charges {data.MaxChargeLayer}";
+        }
+        catch (Exception)
+        {
+        }
+
+        DevConditionOutcome(idA, $"the buff has just appeared: the skill waits for the condition skill {idD} (the game turns it down for the moment; {flags})");
+    }
+
     static partial void DevOutsideFire(SkillControlData skillEnt)
     {
         if (!_active || _rules.Count == 0 || skillEnt == null) return;
@@ -1278,7 +1098,7 @@ static partial class HeldSkillRepeater
             var stacks = rule.Buff > 0 ? BuffStacks(rule.Buff) : 0;
             var ds = "";
             foreach (var d in rule.D) ds += (ds.Length > 0 ? " | " : "") + $"D {d}: {CondSkillState(d)}";
-            CondLog($"skill {id} is fired by the game outside a key press and our repeat (its own input cache?): the rules are NOT applied, it goes out as itself; rule buff {rule.Buff} has {stacks} (needs {rule.Stacks}); {ds}; {PlayState()}");
+            CondLog($"skill {id} is fired by the game outside a key press and our repeat (its own input cache?): the rules are applied to it (see the next line); rule buff {rule.Buff} has {stacks} (needs {rule.Stacks}); {ds}; {PlayState()}");
             return;
         }
     }
@@ -1319,14 +1139,7 @@ static partial class HeldSkillRepeater
 
     static partial void DevOpenGate(SkillControlData skillEnt)
     {
-        if (_active || _combat) OpenGate(skillEnt, _repeating || _firingCondition);
-    }
-
-    static partial void DevAirFire(ZSkillInputMgr __instance, SkillControlData skillEnt)
-    {
-        _playWindowUntil = Time.realtimeSinceStartup + 1.5f;
-        _conditionLogs = 0;
-        _fireBefore = FireState(__instance, skillEnt);
+        if (_active || _pressReport) OpenGate(skillEnt, _repeating || _firingCondition);
     }
 
     static partial void DevHoldPress(SkillControlData skillEnt, int slot, int skill, Hold hold)
@@ -1360,11 +1173,6 @@ static partial class HeldSkillRepeater
         }
     }
 
-    static partial void DevStageLate(Hold top, float now)
-    {
-        PlayLog($"repeat: skill {top.Skill}: its stage was entered just after the try, counted as started after {_airWaitTries} tries, {(now - _airWaitSince) * 1000f:0} ms");
-    }
-
     static partial void DevEventKept(Hold current)
     {
         if (!current.Noted && current.Args != null && ActionOf(current.Args) != current.ActionId)
@@ -1382,20 +1190,6 @@ static partial class HeldSkillRepeater
     static partial void DevSkipped(Hold current)
     {
         StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: stops repeating, the slot {current.Slot} shows a skill that is not switched on{(char)10}");
-    }
-
-    static partial void DevAirWaitStart(float now, Hold current, bool falling)
-    {
-        if (_airWaitTries == 0)
-        {
-            _airWaitSince = now;
-            PlayLog($"repeat: skill {(Cond.Tried ? "(condition skill in place of " + current.Skill + ")" : _repeatSkill.ToString())}: the game took the repeat into its input cache but did not start it ({(falling ? "the player is in the fall state on the ground" : "the player is in the air")}): tried again at every frame");
-        }
-    }
-
-    static partial void DevAirWaitEnd(float now, Hold current, bool reallyStarted)
-    {
-        PlayLog($"repeat: skill {current.Skill}: {(reallyStarted ? "started" : "taken")} after {_airWaitTries} tries the game only cached in the air, {(now - _airWaitSince) * 1000f:0} ms (in the air now {PlayerInSky(current)}, falling {PlayerFalling()})");
     }
 
     static partial void DevEarlyTaken(Hold current, float now)

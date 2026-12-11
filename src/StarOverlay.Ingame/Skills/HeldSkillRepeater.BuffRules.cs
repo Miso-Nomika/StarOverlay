@@ -5,6 +5,7 @@ using Panda.ZGame;
 using Panda.ZInput;
 using StarOverlay.Ingame.Protocol;
 using UnityEngine;
+using static StarOverlay.Ingame.Skills.SkillGame;
 
 namespace StarOverlay.Ingame.Skills;
 
@@ -43,7 +44,7 @@ static partial class HeldSkillRepeater
         try
         {
             if (!StarOverlay.Ingame.Ui.GameLua.Ready) return 0;
-            var list = StarOverlay.Ingame.Targeting.TargetAssistBridge.Manager()?.PlayerEnt?.BuffComp?.buffList_;
+            var list = Player()?.BuffComp?.buffList_;
             if (list == null) return 0;
             var count = list.Count;
             for (var i = 0; i < count; i++)

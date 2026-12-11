@@ -4,7 +4,7 @@ namespace StarOverlay.Chat;
 
 public sealed class ChatPlugin : IPlugin
 {
-    public PluginInfo Info { get; } = new("chat", "채팅", "0.4.13");
+    public PluginInfo Info { get; } = new("chat", "채팅", "0.4.14");
 
     public void Load(IPluginContext context)
     {

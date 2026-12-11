@@ -76,6 +76,7 @@ public static class TargetAssist
     private static bool _blockGameAuto;
     private static int[] _airSkills = [];
     private static int[] _groundSkills = [];
+    private static int[] _heightSkills = [];
     private static bool _noCounterFollowUp;
     private static TargetCandidate[] _candidates = [];
     private static int _holders;
@@ -190,6 +191,12 @@ public static class TargetAssist
         get { lock (Gate) return _groundSkills; }
     }
 
+    /// <summary>The skills (all forms) that may be played low over the ground, their form left to the game ("높이만").</summary>
+    public static IReadOnlyList<int> HeightSkills
+    {
+        get { lock (Gate) return _heightSkills; }
+    }
+
     /// <summary>"공중 반격 후속 끄기": 공중 반격 ends after its hit, without the follow-up that jumps back (off by default).</summary>
     public static bool NoCounterFollowUp
     {
@@ -252,6 +259,7 @@ public static class TargetAssist
             _blockGameAuto = false;
             _airSkills = [];
             _groundSkills = [];
+            _heightSkills = [];
             _noCounterFollowUp = false;
             _candidates = [];
         }
@@ -311,15 +319,17 @@ public static class TargetAssist
     }
 
     /// <summary>Sets the skills played in a fixed form, sky ("땅에서도 공중") or ground ("공중에서도 땅"); the agent is told when one changed. Ids above zero, each once. (The conditional rules moved to "연속 입력": <see cref="SkillRepeat.SetRules"/>.)</summary>
-    public static void SetSkillForms(IEnumerable<int>? airSkills, IEnumerable<int>? groundSkills)
+    public static void SetSkillForms(IEnumerable<int>? airSkills, IEnumerable<int>? groundSkills, IEnumerable<int>? heightSkills = null)
     {
         var air = (airSkills ?? []).Where(id => id > 0).Distinct().OrderBy(id => id).ToArray();
         var ground = (groundSkills ?? []).Where(id => id > 0).Distinct().OrderBy(id => id).ToArray();
+        var height = (heightSkills ?? []).Where(id => id > 0).Distinct().OrderBy(id => id).ToArray();
         lock (Gate)
         {
-            if (_airSkills.SequenceEqual(air) && _groundSkills.SequenceEqual(ground)) return;
+            if (_airSkills.SequenceEqual(air) && _groundSkills.SequenceEqual(ground) && _heightSkills.SequenceEqual(height)) return;
             _airSkills = air;
             _groundSkills = ground;
+            _heightSkills = height;
         }
 
         Changed?.Invoke();

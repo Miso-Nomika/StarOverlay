@@ -5,6 +5,7 @@ using Panda.ZGame;
 using Panda.ZInput;
 using StarOverlay.Ingame.Protocol;
 using UnityEngine;
+using static StarOverlay.Ingame.Skills.SkillGame;
 
 namespace StarOverlay.Ingame.Skills;
 
@@ -15,6 +16,7 @@ namespace StarOverlay.Ingame.Skills;
 /// when the key is let go, the game loses the focus or a call fails.
 /// Several keys can be held: the key pressed last decides. While it is held only it is repeated (nothing, when it is a skill that is not switched on);
 /// when it is let go, the key held before it carries on.
+/// The skill parts of "전투 개선" are CombatForms (it shares the hook of FirePlaySkillEvent with this class, see there); from that plugin this class only reports the skills pressed (<see cref="ReportPresses"/>).
 /// </summary>
 static partial class HeldSkillRepeater
 {
@@ -32,9 +34,9 @@ static partial class HeldSkillRepeater
     static int _earlyTries;     // repeats the game turned down in a row for the key that decides (they are tried again at the next frame, not one interval later)
 
     static bool _active;           // the plugin "연속 입력" is on (its repeat and its conditional rules work)
-    static bool _combat;           // the plugin "전투 개선" is on (its fixed forms work)
+    static bool _pressReport;      // another plugin ("전투 개선") lists the skills pressed: the press hooks are in and report the presses, nothing else
     static bool _patched;
-    static bool _off;          // switched off after failures
+    static bool _off;          // "연속 입력" (and with it the report of the presses) switched off after failures of its hooks; "전투 개선" is not touched
     static int _failures;
     static PipeLink _link;
 
@@ -68,8 +70,6 @@ static partial class HeldSkillRepeater
     static object _pressArgs;
     static System.Reflection.MethodInfo _processAttacks;
     static bool _skipped;        // a repeat found that the slot now holds a skill that is not switched on
-    static System.Reflection.PropertyInfo _rowProperty;
-    static System.Reflection.PropertyInfo _idProperty;
 
     static readonly List<Hold> Held = new(); // in the order the keys were pressed: the last one decides
     static readonly List<Hold> PressHolds = new(); // the holds made while the game handled the key that was just pressed
@@ -86,14 +86,9 @@ static partial class HeldSkillRepeater
     static partial void DevUnhandledLog(float now, int action, KeyWatch watch, bool gameDown, bool physicalDown, ZInputManager input, bool anyKey);
     static partial void DevPressForGame(string result, int action, bool gameDown);
     static partial void DevConditionReady(int id, SkillControlData data, bool usable);
-    static partial void DevCounterFollowUpOff();
-    static partial void DevStageOnGround(bool toAir);
-    static partial void DevFormUse(object instance, int id, bool air, bool ground);
-    static partial void DevFormCheck(ZEntity entity, bool original, bool changed, string window);
-    static partial void DevAfterFire(SkillControlData skillEnt, bool __result);
-    static partial void DevAfterFireAir(ZSkillInputMgr __instance, SkillControlData skillEnt, bool __result);
     static partial void DevConditionRule(int idA, int index, Rule rule, int stacks, int idD);
     static partial void DevConditionOutcome(int idA, string outcome);
+    static partial void DevConditionWait(int idA, int idD);
     static partial void DevOutsideFire(SkillControlData skillEnt);
     static partial void DevRuleBuff(int buffId, string text);
     static partial void DevConditionGiveUp(int idD, int idA);
@@ -101,19 +96,14 @@ static partial class HeldSkillRepeater
     static partial void DevKeyUpEnded(int action);
     static partial void DevNoFire(int slot, int known, Hold waiting);
     static partial void DevOpenGate(SkillControlData skillEnt);
-    static partial void DevDirectUse(SkillControlData skillEnt, ref bool used);
-    static partial void DevAirFire(ZSkillInputMgr __instance, SkillControlData skillEnt);
     static partial void DevHoldPress(SkillControlData skillEnt, int slot, int skill, Hold hold);
     static partial void DevCacheInput(int slotId);
     static partial void DevHoldEnded(Hold hold);
     static partial void DevHoldEndedNoKey(Hold hold);
     static partial void DevNotRepeated(Hold top, float now);
-    static partial void DevStageLate(Hold top, float now);
     static partial void DevEventKept(Hold current);
     static partial void DevSlotEmpty();
     static partial void DevSkipped(Hold current);
-    static partial void DevAirWaitStart(float now, Hold current, bool falling);
-    static partial void DevAirWaitEnd(float now, Hold current, bool reallyStarted);
     static partial void DevEarlyTaken(Hold current, float now);
     static partial void DevEarlyReport(float now);
 
@@ -139,31 +129,32 @@ static partial class HeldSkillRepeater
             _rules = rules;
         }
 
-        if ((_active || _combat) && !_patched) Patch();
-        if (_active || _combat) PatchPlayLog();
+        HookIfNeeded();
         if (!_active) Stop();
         foreach (var hold in Held) hold.Repeat = hold.Skill > 0 ? _skills.Contains(hold.Skill) : _skills.Count > 0; // a switch changes what a held key does at once
     }
 
     /// <summary>
-    /// The service told the plugin "전투 개선" is on or off and its skills of a fixed form (called on the game's main thread). They work whether the plugin "연속 입력" is on or not: the hooks are in as soon as one of the
-    /// two is on, and each part of the code does what its own plugin asked.
+    /// The service told whether "전투 개선" is on (called on the game's main thread): while it is, the press hooks are in also without "연속 입력" and report the skills pressed (its list of skills to choose from).
+    /// Its skills of a fixed form are CombatForms.Apply; a failure of these hooks switches off only "연속 입력" and the report, never CombatForms.
     /// </summary>
-    public static void ApplyCombat(TargetDto dto, PipeLink link)
+    public static void ReportPresses(bool on, PipeLink link)
     {
         lock (Gate)
         {
             _link = link;
-            _combat = dto.Active && !_off;
-            _airSkills = _combat ? new HashSet<int>(dto.AirSkills ?? new List<int>()) : new HashSet<int>();
-            _groundSkills = _combat ? new HashSet<int>(dto.GroundSkills ?? new List<int>()) : new HashSet<int>();
-            if ((_airSkills.Count > 0 || _groundSkills.Count > 0) && !_airPatched) PatchAir();
-            _noCounterFollowUp = _combat && dto.NoCounterFollowUp;
-            if (_noCounterFollowUp && !_counterPatched) PatchCounter();
+            _pressReport = on && !_off;
         }
 
-        if ((_active || _combat) && !_patched) Patch();
-        if (_active || _combat) PatchPlayLog();
+        HookIfNeeded();
+    }
+
+    /// <summary>The press hooks (and in a development build the play log) are put in as soon as one of the two plugins needs them; they stay in, and return at once while neither does.</summary>
+    static void HookIfNeeded()
+    {
+        if (!_active && !_pressReport) return;
+        if (!_patched) Patch();
+        PatchPlayLog();
     }
 
     static void Report(int skillId)
@@ -183,12 +174,15 @@ static partial class HeldSkillRepeater
         _retry = false;
     }
 
+    /// <summary>A hook of the presses failed: "연속 입력" and the report of the presses are off until the game is started again. "전투 개선" (CombatForms) has hooks of its own and goes on.</summary>
     static void Fail(string reason)
     {
+        var what = _active ? "연속 입력" : "최근 사용 스킬 기록";
         _off = true;
         _active = false;
+        _pressReport = false;
         Stop();
         Plugin.L.LogWarning("skill repeat is off: " + reason);
-        _link?.Send(new Envelope { T = MessageType.Err, Error = "연속 입력을 껐습니다: " + reason });
+        _link?.Send(new Envelope { T = MessageType.Err, Error = what + "을 껐습니다: " + reason });
     }
 }

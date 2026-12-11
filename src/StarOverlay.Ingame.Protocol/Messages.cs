@@ -47,6 +47,13 @@ public static class MessageType
 
     /// <summary>Agent to service: the tables are saved (<c>Written</c> true: new files, read them again) or could not be (<c>Error</c>).</summary>
     public const string TablesDone = "tables-done";
+
+    /// <summary>
+    /// Service to agent: the lines of one chat widget (<see cref="ChatDto"/>), sent apart from the <see cref="Ui"/> snapshot (whose chat widgets carry no lines).
+    /// A full one replaces what the agent keeps; the ones after it only carry what changed. The agent asks for a full one again with
+    /// <see cref="CommandAction.ChatResync"/> when a change does not fit what it keeps.
+    /// </summary>
+    public const string Chat = "chat";
 }
 
 public static class CommandAction
@@ -59,7 +66,7 @@ public static class CommandAction
     public const string Collapse = "collapse";  // value = true/false
     public const string Plugin = "plugin";      // window "root": key = plugin id, value = true/false
     public const string Settings = "settings";  // open the service's settings / record window for the window's plugin
-    public const string SkillPressed = "skill-pressed"; // agent: key = the game skill id that was just pressed (candidates of the "연속 입력" plugin)
+    public const string SkillPressed = "skill-pressed"; // agent: key = the game skill id that was just pressed (RecentSkills: the candidates of "연속 입력" and "전투 개선")
     public const string PlayerSpec = "player-spec"; // agent: key = "<professionId>:<talentId>" of the player's own class and spec (the service's PlayerSpec, for the plugins' auto presets)
     public const string Prompt = "prompt";      // open the translation prompt window of the service
     public const string Set = "set";            // key, value: numbers (clamped to the setting range), choices, or the default value
@@ -68,6 +75,8 @@ public static class CommandAction
     public const string RecordDelete = "record-delete"; // key = record id, several ids separated by commas, or "oldest:N"
     public const string Copy = "copy";                  // chat: value = text for the clipboard
     public const string Channels = "channels";          // chat window: value = bit mask of the shown channels
+    public const string ChatSeen = "chat-seen";         // chat window: value = the line ids of the messages on the screen now, separated by commas (only these are translated)
+    public const string ChatResync = "chat-resync";     // agent: window = plugin id, key = chat widget id (empty: every chat of the window): send all lines again (a change did not fit, or the window was made again)
     public const string Edit = "edit";                  // editor widget: window = plugin id, key = "<widget id>:<row key>", value = add, delete, up, down, field:<name> or set:<field>=<value>
     public const string Presets = "presets";            // agent: window "quick.preset", value = the presets read from the game, one per line: "kind|id|name|state" (state: current, ready, empty, locked)
     public const string PresetFailed = "preset-failed"; // agent: window "quick.preset", key = "kind:id" that could not be switched to, value = changed (unsaved changes in the game) or failed
@@ -122,6 +131,39 @@ public sealed class Envelope
     /// <summary>With <see cref="MessageType.CallResult"/>.</summary>
     public CallResultDto? CallResult { get; set; }
 
+    /// <summary>With <see cref="MessageType.Chat"/>.</summary>
+    public ChatDto? Chat { get; set; }
+}
+
+/// <summary>
+/// The lines of one chat widget (<see cref="Window"/> = plugin id, <see cref="Widget"/> = widget id).
+/// <see cref="Full"/>: <see cref="Lines"/> is every line, oldest first, and replaces what the agent keeps (it starts a new <see cref="Epoch"/> at <see cref="Seq"/> 0).
+/// Otherwise a change on top of the one before it (same epoch, <see cref="Seq"/> one higher): <see cref="Removed"/> go first, then each of <see cref="Lines"/> is put
+/// after the line <see cref="After"/> names at the same index (0: first), then <see cref="Changed"/> replace the lines with their ids; after that the agent must keep
+/// exactly <see cref="Count"/> lines. Anything that does not fit (another epoch, a skipped number, an id it does not know, another count) makes it ask for a full one.
+/// </summary>
+public sealed class ChatDto
+{
+    public string Window { get; set; } = "";
+
+    public string Widget { get; set; } = "";
+
+    public int Epoch { get; set; }
+
+    public int Seq { get; set; }
+
+    public bool Full { get; set; }
+
+    public List<ChatLineDto> Lines { get; set; } = [];
+
+    /// <summary>With a change: for each of <see cref="Lines"/>, the id of the line it goes after (0: at the start).</summary>
+    public List<long> After { get; set; } = [];
+
+    public List<ChatLineDto> Changed { get; set; } = [];
+
+    public List<long> Removed { get; set; } = [];
+
+    public int Count { get; set; }
 }
 
 /// <summary>The keys of <see cref="StateDto"/> and the type its <c>Json</c> holds.</summary>
@@ -210,6 +252,9 @@ public sealed class TargetDto
 
     /// <summary>The skill numbers (all forms) that are played in their ground form also while the player is in the air.</summary>
     public List<int> GroundSkills { get; set; } = [];
+
+    /// <summary>The skill numbers (all forms) that may be played low over the ground, their form left to the game ("높이만").</summary>
+    public List<int> HeightSkills { get; set; } = [];
 
     /// <summary>"공중 반격 후속 끄기": 공중 반격 ends after its hit, without the follow-up (the jump back).</summary>
     public bool NoCounterFollowUp { get; set; }
@@ -345,6 +390,99 @@ public static class WidgetKind
     public const string Icons = "icons";
     public const string Editor = "editor";
     public const string Stepper = "stepper"; // Title = the label, Text = the value; the buttons send Press "step:<id>:-1" / "step:<id>:1"
+    public const string Form = "form"; // WidgetDto.Form; a typed number sends Press "form:<id>:<box key>" with Value = the number, the button Press "form:<id>:action"
+}
+
+/// <summary>A number box of a form (typed with a keypad in the window).</summary>
+public sealed class FormFieldDto
+{
+    public string Key { get; set; } = "";
+
+    public string Label { get; set; } = "";
+
+    public string Value { get; set; } = "";
+
+    public bool Locked { get; set; }
+}
+
+/// <summary>A form in the window of a plugin: head line, number boxes, progress bar, state line and one button (see the plugin side FormView).</summary>
+public sealed class FormDto
+{
+    public string Title { get; set; } = "";
+
+    public string Note { get; set; } = "";
+
+    public List<FormFieldDto> Fields { get; set; } = [];
+
+    /// <summary>0..1000 (per mille) of the bar; -1: no bar.</summary>
+    public int Progress { get; set; } = -1;
+
+    public string ProgressText { get; set; } = "";
+
+    public string ProgressColor { get; set; } = "";
+
+    public string State { get; set; } = "";
+
+    public string StateColor { get; set; } = "";
+
+    public string Detail { get; set; } = "";
+
+    public string Action { get; set; } = "";
+
+    public bool ActionStops { get; set; }
+
+    /// <summary>Tabs above the form (fewer than two: none); a press sends Press "form:&lt;id&gt;:tab" with the index.</summary>
+    public List<string> Tabs { get; set; } = [];
+
+    public int Tab { get; set; }
+
+    /// <summary>A big count-down: when it ends (Unix ms of the service's PC; 0: none). The agent counts it down every second.</summary>
+    public long TimerEndsAtMs { get; set; }
+
+    public string TimerLabel { get; set; } = "";
+
+    public string TimerNote { get; set; } = "";
+
+    public List<FormRowDto> Rows { get; set; } = [];
+
+    public string RowsEmpty { get; set; } = "";
+
+    /// <summary>The look of the list rows: the height of a row, the room between two rows (-1: the form's own) and the size of the name; 0 = the form's own.</summary>
+    public int RowHeight { get; set; }
+
+    public int RowGap { get; set; } = -1;
+
+    public int RowFont { get; set; }
+}
+
+/// <summary>A small text under the name of a form row.</summary>
+public sealed class FormTagDto
+{
+    public string Label { get; set; } = "";
+
+    public string Value { get; set; } = "";
+
+    public string Color { get; set; } = "";
+}
+
+/// <summary>A row of the list of a form: dot, name, tags, a number box (Field = its key) and a switch (0 none, 1 on, 2 off; a press sends Press "form:&lt;id&gt;:switch:&lt;key&gt;").</summary>
+public sealed class FormRowDto
+{
+    public string Key { get; set; } = "";
+
+    public string Name { get; set; } = "";
+
+    public string Mark { get; set; } = "";
+
+    public List<FormTagDto> Tags { get; set; } = [];
+
+    public string Field { get; set; } = "";
+
+    public string FieldLabel { get; set; } = "";
+
+    public string FieldValue { get; set; } = "";
+
+    public int Switch { get; set; }
 }
 
 public sealed class WidgetDto
@@ -372,6 +510,7 @@ public sealed class WidgetDto
 
     public List<RowDto> Rows { get; set; } = [];
 
+    /// <summary>Not filled for chat widgets in the <see cref="MessageType.Ui"/> snapshot: their lines come as <see cref="MessageType.Chat"/> messages.</summary>
     public List<ChatLineDto> Lines { get; set; } = [];
 
     /// <summary>The world chat channel the game is on (0 = not known yet); only its world lines are sent.</summary>
@@ -410,6 +549,9 @@ public sealed class WidgetDto
     public string CandidatesEmpty { get; set; } = "";
 
     public string KeypadTitle { get; set; } = "";
+
+    /// <summary>The form of a form widget (null for the other kinds).</summary>
+    public FormDto? Form { get; set; }
 }
 
 /// <summary>One round icon. No remaining seconds are sent: the agent counts from EndsAtMs (the PC clock of the service) every frame, so a running buff does not change the snapshot.</summary>
@@ -682,6 +824,9 @@ public sealed class SettingDto
 
     /// <summary>How far one press of - / + moves a number setting (0 = a twentieth of the range).</summary>
     public int Step { get; set; }
+
+    /// <summary>A number setting that is typed with a number keypad in the game (instead of - / +): for big numbers such as an amount or a rate.</summary>
+    public bool Keypad { get; set; }
 
     /// <summary>Fixed choices (for example cpu / gpu); the in-game button cycles through them.</summary>
     public List<string> Choices { get; set; } = [];

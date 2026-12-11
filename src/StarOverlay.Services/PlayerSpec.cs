@@ -35,7 +35,7 @@ public static class PlayerSpec
         }
 
         // the press memory of the skills knows no spec: what was pressed as the spec before is dropped here, before anyone hears of the change (the plugins read it when they are told)
-        if (another) SkillRepeat.ClearPressed();
+        if (another) RecentSkills.Clear();
         Changed?.Invoke();
     }
 

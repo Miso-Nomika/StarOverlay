@@ -22,6 +22,7 @@ public sealed class IngameService : IDisposable
     readonly string _pipeName;
     readonly LayoutStore _layouts;
     readonly UiSnapshotBuilder _builder;
+    readonly ChatFeed _chat = new();
     readonly object _write = new();
     readonly object _state = new();
     readonly CancellationTokenSource _stop = new();
@@ -72,7 +73,7 @@ public sealed class IngameService : IDisposable
 
     /// <summary>Tells the agent whether the targeting plugin is on and its key (also right after it connects).</summary>
     void SendTarget() =>
-        Send(ProtocolJson.State(StateKey.Target, new TargetDto { Active = TargetAssist.Active, AirSkills = TargetAssist.AirSkills.ToList(), GroundSkills = TargetAssist.GroundSkills.ToList(), NoCounterFollowUp = TargetAssist.NoCounterFollowUp, DetectDistance = TargetAssist.DetectDistance, ReleaseDistance = TargetAssist.ReleaseDistance, ShowList = TargetAssist.ShowList, ShowOffscreen = TargetAssist.ShowOffscreen, CenterFix = TargetAssist.CenterFix, SwitchOnKill = TargetAssist.SwitchOnKill, HoldMs = TargetAssist.HoldMs, AimHeightPercent = TargetAssist.AimHeight, ShowAim = TargetAssist.ShowAim, AreaSelect = TargetAssist.AreaSelect, AcquirePx = TargetAssist.AcquirePx, ReleasePx = TargetAssist.ReleasePx, ShowCircles = TargetAssist.ShowCircles, ManualAim = TargetAssist.ManualAim, BlockGameAuto = TargetAssist.BlockGameAuto, SwitchMargin = TargetAssist.SwitchMargin }));
+        Send(ProtocolJson.State(StateKey.Target, new TargetDto { Active = TargetAssist.Active, AirSkills = TargetAssist.AirSkills.ToList(), GroundSkills = TargetAssist.GroundSkills.ToList(), HeightSkills = TargetAssist.HeightSkills.ToList(),NoCounterFollowUp = TargetAssist.NoCounterFollowUp, DetectDistance = TargetAssist.DetectDistance, ReleaseDistance = TargetAssist.ReleaseDistance, ShowList = TargetAssist.ShowList, ShowOffscreen = TargetAssist.ShowOffscreen, CenterFix = TargetAssist.CenterFix, SwitchOnKill = TargetAssist.SwitchOnKill, HoldMs = TargetAssist.HoldMs, AimHeightPercent = TargetAssist.AimHeight, ShowAim = TargetAssist.ShowAim, AreaSelect = TargetAssist.AreaSelect, AcquirePx = TargetAssist.AcquirePx, ReleasePx = TargetAssist.ReleasePx, ShowCircles = TargetAssist.ShowCircles, ManualAim = TargetAssist.ManualAim, BlockGameAuto = TargetAssist.BlockGameAuto, SwitchMargin = TargetAssist.SwitchMargin }));
 
     /// <summary>Tells the agent whether the quick preset plugin is on and whether a refresh was asked for (also right after it connects).</summary>
     void SendPreset()
@@ -96,6 +97,12 @@ public sealed class IngameService : IDisposable
     public bool Connected => _connected;
 
     public int SnapshotsSent { get; private set; }
+
+    /// <summary>Chat messages sent (full ones and changes).</summary>
+    public int ChatMessagesSent { get; private set; }
+
+    /// <summary>The next snapshot goes out even when it looks the same (tests: a command that changes nothing on the screen leaves it off).</summary>
+    public bool Dirty => _dirty;
 
     public int ConnectionsAccepted { get; private set; }
 
@@ -212,6 +219,7 @@ public sealed class IngameService : IDisposable
         SendDevLog();
 #endif
         lock (_state) _lastWindows = ""; // the new client gets everything again
+        _chat.Reset(); // the chat lines too, whole
         _connected = true;
         _dirty = true;
 
@@ -239,6 +247,8 @@ public sealed class IngameService : IDisposable
     {
         var was = _connected;
         _connected = false;
+        ChatSeen.Clear(); // the game's windows are gone: nothing is on the screen until a window reports again
+        _chat.Reset();
         lock (_write)
         {
             try
@@ -286,22 +296,40 @@ public sealed class IngameService : IDisposable
         }
     }
 
-    /// <summary>Builds the snapshot and sends it when it differs from the last one sent. Public for tests.</summary>
+    /// <summary>
+    /// Builds the snapshot and sends it when it differs from the last one sent; then the chat lines that changed (apart from it: a change in
+    /// another window never sends the chat again). True when the snapshot was sent. Public for tests.
+    /// </summary>
     public bool PushSnapshot()
     {
-        var windows = _builder.Build();
+        var chats = new List<ChatSource>();
+        var windows = _builder.Build(chats);
         var json = ProtocolJson.WriteWindows(windows);
+        var sent = false;
         lock (_state)
         {
-            if (!_dirty && json == _lastWindows) return false;
-            _lastWindows = json;
-            _dirty = false;
-            _rev++;
+            if (_dirty || json != _lastWindows)
+            {
+                _lastWindows = json;
+                _dirty = false;
+                _rev++;
+                sent = true;
+            }
         }
 
-        Send(new Envelope { T = MessageType.Ui, V = Protocol.Version, Rev = _rev, Windows = windows });
-        SnapshotsSent++;
-        return true;
+        if (sent)
+        {
+            Send(new Envelope { T = MessageType.Ui, V = Protocol.Version, Rev = _rev, Windows = windows });
+            SnapshotsSent++;
+        }
+
+        foreach (var chat in _chat.Changes(chats))
+        {
+            Send(new Envelope { T = MessageType.Chat, V = Protocol.Version, Chat = chat });
+            ChatMessagesSent++;
+        }
+
+        return sent;
     }
 
     /// <summary>The snapshot as it would be sent now (tests).</summary>
@@ -364,9 +392,9 @@ public sealed class IngameService : IDisposable
                 NetMessage?.Invoke(message.Msg);
                 break;
             case MessageType.Cmd when message.Cmd is { Action: CommandAction.SkillPressed } pressed:
-                if (int.TryParse(pressed.Key, out var skill)) SkillRepeat.NotePressed(skill, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                if (int.TryParse(pressed.Key, out var skill)) RecentSkills.Note(skill, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
-                _dirty = true; // the candidate list of the plugin changed
+                _dirty = true; // the candidate lists of the plugins changed
                 break;
             case MessageType.Cmd when message.Cmd is { Action: CommandAction.PlayerSpec } spec:
                 var specParts = (spec.Key ?? "").Split(':');
@@ -393,12 +421,21 @@ public sealed class IngameService : IDisposable
                 QuickPreset.NoteFailed(failed.Key, failed.Value, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 _dirty = true;
                 break;
+            case MessageType.Cmd when message.Cmd is { Action: CommandAction.ChatResync } resync:
+                _chat.RequestFull(resync.Window, resync.Key ?? ""); // only the chat goes again, not the snapshot
+                break;
             case MessageType.Cmd when message.Cmd is not null:
                 Apply(message.Cmd);
-                _dirty = true;
+                if (!LeavesScreen(message.Cmd.Action)) _dirty = true;
                 break;
         }
     }
+
+    /// <summary>
+    /// Commands that change nothing the snapshot shows: they do not force the next snapshot out. The messages on the screen of a chat (a new
+    /// translation for them comes with the chat lines) and a copy to the clipboard.
+    /// </summary>
+    static bool LeavesScreen(string action) => action is CommandAction.ChatSeen or CommandAction.Copy;
 
     /// <summary>The master scores the agent sent: one per line, "charId|score|shown" (a bad line is skipped).</summary>
     internal static IEnumerable<(long CharId, int Score, bool Shown)> ParseMasters(string? text)
@@ -495,6 +532,11 @@ public sealed class IngameService : IDisposable
                 if (cut > "step:".Length && int.TryParse(cmd.Key[(cut + 1)..], out var direction))
                     _hooks.Host.PressStep(cmd.Window, cmd.Key["step:".Length..cut], direction);
                 break;
+            case CommandAction.Press when cmd.Key.StartsWith("form:", StringComparison.Ordinal):
+                var formCut = cmd.Key.IndexOf(':', "form:".Length);
+                if (formCut > "form:".Length && formCut < cmd.Key.Length - 1)
+                    _hooks.Host.PressForm(cmd.Window, cmd.Key["form:".Length..formCut], cmd.Key[(formCut + 1)..], cmd.Value ?? "");
+                break;
             case CommandAction.Press when cmd.Key.StartsWith("row:accept:", StringComparison.Ordinal):
                 LiveParty.RequestDeal(cmd.Key["row:accept:".Length..], true);
                 break;
@@ -533,6 +575,9 @@ public sealed class IngameService : IDisposable
                 break;
             case CommandAction.Copy:
                 if (cmd.Value.Length > 0) _hooks.CopyText(cmd.Value.Length > 4000 ? cmd.Value[..4000] : cmd.Value);
+                break;
+            case CommandAction.ChatSeen:
+                ChatSeen.Set(cmd.Window, cmd.Value.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(part => long.TryParse(part, out var id) ? id : 0).Where(id => id > 0));
                 break;
             case CommandAction.Prompt when cmd.Key.Length > 0:
                 if (Setting(cmd) is { Kind: "secret" } secret) _hooks.OpenSecret(secret);

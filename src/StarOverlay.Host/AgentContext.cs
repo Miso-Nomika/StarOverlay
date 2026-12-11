@@ -127,9 +127,9 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
             }
         });
 
-    public (string Roman, string Translation) Gloss(ChatLineView line)
+    public (string Roman, string Translation) Gloss(ChatLineView line, bool request)
     {
-        var (romaji, korean) = JapaneseGloss.Parts(line.Text, line.At);
+        var (romaji, korean) = JapaneseGloss.Parts(line.Text, line.At, request);
         return (romaji, korean);
     }
 

@@ -8,6 +8,9 @@ public sealed record PluginPanel(string PluginId, string Id, string Title, Func<
 /// <summary>A row "label  [-] value [+]" inside the window of a plugin: the player steps a value down or up (<paramref name="Step"/> gets -1 or +1).</summary>
 public sealed record PluginStepper(string PluginId, string Id, string Label, Func<string> Value, Action<int> Step);
 
+/// <summary>A form inside the window of a plugin (<see cref="FormView"/>); <paramref name="Pressed"/> gets (box key, typed number) or ("action", "").</summary>
+public sealed record PluginForm(string PluginId, string Id, Func<FormView> Form, Action<string, string> Pressed);
+
 public sealed record PluginMeter(string PluginId, string Id, Func<IReadOnlyList<MeterRowView>> Rows, Func<int>? RowHeight = null, string? Empty = null, bool Combat = true, Func<int>? TextSize = null);
 
 public sealed record PluginChat(string PluginId, string Id, Func<IReadOnlyList<ChatLineView>> Lines, string Empty, Func<int>? TextSize = null, Func<int>? LineGap = null);
@@ -78,6 +81,7 @@ public sealed class PluginHost : IDisposable
     private List<PluginIcons> _icons = []; // replaced, never changed in place: the service reads these while a plugin is switched
     private List<PluginStepper> _steppers = []; // replaced, never changed in place: the service reads these while a plugin is switched
     private List<PluginEditor> _editors = []; // replaced, never changed in place: the service reads these while a plugin is switched
+    private List<PluginForm> _forms = []; // replaced, never changed in place: the service reads these while a plugin is switched
     private Dictionary<string, (double Width, double Height)> _sizes = []; // replaced, never changed in place: the service reads these while a plugin is switched
     private Dictionary<string, string> _names = []; // replaced, never changed in place; kept after a plugin stops (the system window still lists it, switched off)
     private readonly List<PluginLoadError> _errors = [];
@@ -148,6 +152,25 @@ public sealed class PluginHost : IDisposable
     }
 
     public IReadOnlyList<PluginEditor> Editors => _editors;
+
+    public IReadOnlyList<PluginForm> Forms => _forms;
+
+    /// <summary>The player typed a number into a box of a form (<paramref name="name"/> = its key) or pressed its button ("action"); false when the plugin has no such form or failed on it.</summary>
+    public bool PressForm(string pluginId, string formId, string name, string value)
+    {
+        var form = _forms.FirstOrDefault(f => f.PluginId == pluginId && f.Id == formId);
+        if (form == null) return false;
+        try
+        {
+            form.Pressed(name, value);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            _logs.Add($"{pluginId}: form press failed: {exception.Message}");
+            return false;
+        }
+    }
 
     /// <summary>The player pressed the delete button of a row of a plugin that offers one (<c>Remove</c> of its icons).</summary>
     public bool RemoveIcon(string pluginId, string iconKey)
@@ -250,6 +273,7 @@ public sealed class PluginHost : IDisposable
         _encounters = _encounters.Where(item => !ids.Contains(item.PluginId)).ToList();
         _icons = _icons.Where(item => !ids.Contains(item.PluginId)).ToList();
         _editors = _editors.Where(item => !ids.Contains(item.PluginId)).ToList();
+        _forms = _forms.Where(item => !ids.Contains(item.PluginId)).ToList();
         _sizes = _sizes.Where(item => !ids.Contains(item.Key)).ToDictionary(item => item.Key, item => item.Value);
     }
 
@@ -324,6 +348,7 @@ public sealed class PluginHost : IDisposable
         _frames = [];
         _icons = [];
         _editors = [];
+        _forms = [];
         _sizes = [];
         _logs.Clear();
         _encounters = [];
@@ -524,6 +549,12 @@ public sealed class PluginHost : IDisposable
 
         public void AddLabel(string id, string title, Func<string> text) =>
             host.AddPanel(new PluginPanel(pluginId, id, title, text));
+
+        public void AddForm(string id, Func<FormView> form, Action<string, string> pressed)
+        {
+            if (host._forms.Any(existing => existing.PluginId == pluginId && existing.Id == id)) return;
+            host._forms = [.. host._forms, new PluginForm(pluginId, id, form, pressed)];
+        }
 
         public void AddMeter(string id, Func<IReadOnlyList<MeterRowView>> rows, Func<int>? rowHeight = null, Func<int>? textSize = null) =>
             host.AddMeter(new PluginMeter(pluginId, id, rows, rowHeight, TextSize: textSize));

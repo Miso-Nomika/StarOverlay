@@ -21,6 +21,8 @@ static class GameCommands
         ["preset.apply"] = call => Answer(Presets.PresetBridge.Switch(call.Args)),
         ["party.accept"] = call => Answer(Party.PartyBridge.Deal(true, call.Args)),
         ["party.reject"] = call => Answer(Party.PartyBridge.Deal(false, call.Args)),
+        ["trade.start"] = call => Trade.TradeBridge.Start(call.Args),
+        ["trade.poll"] = call => Trade.TradeBridge.Poll(call.Args),
         ["map.open-position"] = call => OpenPosition(call.Args),
     };
 

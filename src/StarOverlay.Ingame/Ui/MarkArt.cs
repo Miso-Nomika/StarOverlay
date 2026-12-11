@@ -15,6 +15,31 @@ static class MarkArt
 
     internal static Sprite Cross => _cross ??= Make([(0.24f, 0.24f), (0.76f, 0.76f)], [(0.24f, 0.76f), (0.76f, 0.24f)]);
 
+    static Sprite _dot;
+
+    /// <summary>A round dot (white on clear, soft edge): the state light of a form.</summary>
+    internal static Sprite Dot => _dot ??= MakeDot();
+
+    static Sprite MakeDot()
+    {
+        var texture = new Texture2D(Size, Size, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        for (var y = 0; y < Size; y++)
+        {
+            for (var x = 0; x < Size; x++)
+            {
+                var dx = (x + 0.5f) / Size - 0.5f;
+                var dy = (y + 0.5f) / Size - 0.5f;
+                var alpha = Mathf.Clamp01(0.5f + (0.42f - Mathf.Sqrt(dx * dx + dy * dy)) * Size);
+                texture.SetPixel(x, y, new Color(1f, 1f, 1f, alpha));
+            }
+        }
+
+        texture.Apply();
+        var sprite = Sprite.Create(texture, new Rect(0, 0, Size, Size), new Vector2(0.5f, 0.5f), 100f);
+        sprite.hideFlags = HideFlags.HideAndDontSave;
+        return sprite;
+    }
+
     /// <summary>A sprite of the strokes, each a list of corner points (the unit square, y up) joined by lines with round ends.</summary>
     static Sprite Make(params (float X, float Y)[][] strokes)
     {

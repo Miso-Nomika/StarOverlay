@@ -84,6 +84,11 @@ internal sealed class ChatPanel
     long _lastTail;
     string _signature = "";
     WidgetDto _widget;
+    // the lines come apart from the snapshot (ChatStore): the copy of this widget, its version last taken, and the lines taken then
+    string _widgetId;
+    ChatReplica _replica;
+    int _replicaSeen = -1;
+    List<ChatLineDto> _lines = new();
     double _w;
     double _h;
     int _size = 15;
@@ -277,8 +282,16 @@ internal sealed class ChatPanel
         }
         GameChatInput.WorldNumber = _world;
 
-        GameChatUi.Lines = widget.Lines; // the sticker copier reads the same lines
-        StickerCache.Look(widget.Lines); // the pictures of new sticker lines are asked for now, not at the next poll
+        if (_widgetId != widget.Id)
+        {
+            // a window made (again): its lines are in the store; all of them are asked for again unless they came a moment ago
+            _widgetId = widget.Id;
+            _replica = ChatStore.Of(_window, widget.Id);
+            _replicaSeen = -1;
+            ChatStore.Opened(_window, widget.Id, _ui.Link);
+        }
+
+        TakeLines();
         GameChatInput.Anchor = _root.GetComponent<RectTransform>(); // the game input bar trial sits under this panel
         _w = w;
         _h = h;
@@ -292,9 +305,20 @@ internal sealed class ChatPanel
         UiKit.Place(_rail, 0, 0, RailWidth, h);
         UiKit.Place(_list, RailWidth + 4, 0, Math.Max(40, w - RailWidth - 4 - PlusWidth), h);
         UiKit.Place(_plus, w - PlusWidth, 0, PlusWidth, h);
-        RecentStickers.Observe(widget.Lines);
         PaintRail();
         Redraw();
+    }
+
+    /// <summary>Takes the newest lines of the store (only when they changed) and hands them to the sticker parts, as each snapshot did before.</summary>
+    bool TakeLines()
+    {
+        if (_replica == null || _replica.Version == _replicaSeen) return false;
+        _replicaSeen = _replica.Version;
+        _lines = _replica.Lines; // a new list after every change: the sticker parts tell new lines by it
+        GameChatUi.Lines = _lines; // the sticker copier reads the same lines
+        StickerCache.Look(_lines); // the pictures of new sticker lines are asked for now, not at the next poll
+        RecentStickers.Observe(_lines);
+        return true;
     }
 
     // ---- the channel rail
@@ -400,7 +424,7 @@ internal sealed class ChatPanel
     List<ChatLineDto> Shown()
     {
         var shown = new List<ChatLineDto>();
-        foreach (var line in _widget.Lines)
+        foreach (var line in _lines)
         {
             if (GameBlockList.Contains(line.CharId)) continue; // a player blocked in the game: the game keeps none of their messages in any channel
             var bit = ChannelBit(line.Channel);
@@ -420,8 +444,13 @@ internal sealed class ChatPanel
         _lastTail = tail;
 
         if (System.Linq.Enumerable.Any(shown, line => line.Text.IndexOf("<sprite=", StringComparison.Ordinal) >= 0)) GameSprites.Find(); // the game's emoji need its sprite asset
-        var signature = $"{StickerCache.Version}|{GameSprites.Version}|{_world}|{_mask}|{(int)_offset}|{(int)_w}|{(int)_h}|{_size}|{_gap}|{shown.Count}|{tail}|{(shown.Count == 0 ? "" : shown[^1].Translation.Length + ":" + shown[^1].Roman.Length)}|{JoinGloss(shown)}";
-        if (signature == _signature && arrived == 0) return;
+        var signature = $"{StickerCache.Version}|{GameSprites.Version}|{_world}|{_mask}|{(int)_offset}|{(int)_w}|{(int)_h}|{_size}|{_gap}|{shown.Count}|{tail}|{(shown.Count == 0 ? "" : shown[^1].Translation.Length + ":" + shown[^1].Roman.Length)}|{_replica?.Edits ?? 0}";
+        if (signature == _signature && arrived == 0)
+        {
+            // nothing moved: the list is told again now and then, so a service that started again (it forgets what was on the screen) learns it too
+            if (_seenSent != null && Time.realtimeSinceStartup - _seenSentAt > 3f) SendSeen(_seenSent);
+            return;
+        }
         _signature = signature;
 
         var listWidth = Math.Max(40, _w - RailWidth - 4 - PlusWidth);
@@ -430,6 +459,7 @@ internal sealed class ChatPanel
         var used = 0;
         double content = 4;
         var bar = false;
+        var seen = new List<long>(); // the messages drawn on the screen now: the service translates only these
         if (shown.Count == 0)
         {
             var empty = Take(used++);
@@ -462,6 +492,7 @@ internal sealed class ChatPanel
                 for (var i = entries.Count - 1; i >= 0; i--)
                 {
                     var e = entries[i];
+                    seen.Add(e.Line.Id);
                     Lay(Take(used++), e.Line.Name, e.Body, Color.white, y, listWidth, e.BodyHeight, NameLine(e.Line), IsSystem(e.Line) ? "" : e.Line.Text, e.Line.Links, IsSystem(e.Line) ? Brief : Color.white, e.Line.Self, e.Line);
                     y += e.Box + _gap + 4;
                 }
@@ -512,7 +543,11 @@ internal sealed class ChatPanel
                 {
                     var top = bottom - e.Box;
                     if (top < _h && bottom > 0)
+                    {
+                        seen.Add(e.Line.Id);
                         Lay(Take(used++), e.Line.Name, e.Body, Color.white, top, listWidth, e.BodyHeight, NameLine(e.Line), IsSystem(e.Line) ? "" : e.Line.Text, e.Line.Links, IsSystem(e.Line) ? Brief : Color.white, e.Line.Self, e.Line);
+                    }
+
                     bottom = top - _gap - 4;
                     if (bottom < -2) break;
                 }
@@ -521,6 +556,25 @@ internal sealed class ChatPanel
 
         for (var i = used; i < _bubbles.Count; i++) _bubbles[i].Root.SetActive(false);
         PaintScrollBar(bar, content, listWidth);
+        ReportSeen(seen);
+    }
+
+    string _seenSent; // the ids last told to the service (null: nothing told yet)
+    float _seenSentAt;
+
+    /// <summary>Tells the service which messages are on the screen when that changed (scrolled, resized, new ones, another channel): it translates only these.</summary>
+    void ReportSeen(List<long> seen)
+    {
+        var value = string.Join(",", seen);
+        if (value == _seenSent) return;
+        SendSeen(value);
+    }
+
+    void SendSeen(string value)
+    {
+        _seenSent = value;
+        _seenSentAt = Time.realtimeSinceStartup;
+        _ui.Send(new CommandDto { Window = _window, Action = CommandAction.ChatSeen, Value = value });
     }
 
     /// <summary>A very thin scroll bar at the right edge: its length shows how much of the chat is in view, its place where.</summary>
@@ -536,14 +590,6 @@ internal sealed class ChatPanel
         var top = (_h - thumb) * (1 - Math.Min(1, _offset / maxOffset)); // offset 0 = the newest = the thumb at the bottom
         UiKit.Place(_barTrack.gameObject, x, 2, width, _h - 4);
         UiKit.Place(_barThumb.gameObject, x, top, width, thumb);
-    }
-
-    static string JoinGloss(List<ChatLineDto> shown)
-    {
-        // a translation arriving later changes a line in the middle: include the visible lines' gloss lengths
-        var sb = new StringBuilder();
-        for (var i = Math.Max(0, shown.Count - 30); i < shown.Count; i++) sb.Append(shown[i].Translation.Length).Append(shown[i].Roman.Length).Append(',');
-        return sb.ToString();
     }
 
     static readonly string NameColor = "FFD98A"; // the orange of the first design
@@ -692,6 +738,9 @@ internal sealed class ChatPanel
     /// <summary>Every frame: the green of a pressed copy button fades back after a second.</summary>
     public void Tick()
     {
+        // new or changed lines came (they come apart from the snapshot): drawn now; a translation of a line changes the signature by the store's edit count
+        if (TakeLines() && _root.activeSelf) Redraw();
+
         if (Time.realtimeSinceStartup >= _nextLine)
         {
             _nextLine = Time.realtimeSinceStartup + 1f;

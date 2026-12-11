@@ -8,7 +8,12 @@ public sealed record ChatLineView(DateTime At, string Channel, string Name, stri
 
 public static class LiveChat
 {
-    const int Limit = 200;
+    /// <summary>How many of the newest lines the "월드" channel keeps (the game fetches 30 on login and 30 more each time its chat window is scrolled up).</summary>
+    const int WorldKeep = 60;
+
+    /// <summary>How many of the newest lines every other channel keeps.</summary>
+    const int ChannelKeep = 30;
+
     public const string WorldChannelName = "월드";
     static readonly object Gate = new();
     static readonly HashSet<(string, long, string, string)> _seen = [];
@@ -57,12 +62,32 @@ public static class LiveChat
             Array.Copy(_lines, 0, next, 0, index);
             next[index] = line;
             Array.Copy(_lines, index, next, index + 1, _lines.Length - index);
-            if (next.Length > Limit)
-                next = next[^Limit..];
+            next = Trim(next, line.Channel);
             Volatile.Write(ref _lines, next);
             Interlocked.Increment(ref _generation);
             return true;
         }
+    }
+
+    /// <summary>Drops the oldest lines of <paramref name="channel"/> beyond what that channel keeps (an old history line outside it goes at once). Other channels are untouched.</summary>
+    static ChatLineView[] Trim(ChatLineView[] lines, string channel)
+    {
+        var keep = channel == WorldChannelName ? WorldKeep : ChannelKeep;
+        var excess = lines.Count(line => line.Channel == channel) - keep;
+        if (excess <= 0) return lines;
+        var kept = new List<ChatLineView>(lines.Length - excess);
+        foreach (var line in lines)
+        {
+            if (excess > 0 && line.Channel == channel)
+            {
+                excess--;
+                continue;
+            }
+
+            kept.Add(line);
+        }
+
+        return kept.ToArray();
     }
 
     public static string ChannelName(int type) => type switch

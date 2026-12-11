@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using StarOverlay.Framework;
 
-namespace StarOverlay.PreInput;
+namespace StarOverlay.RepeatInput;
 
 /// <summary>
 /// The conditional rules of skills ("조건부 발동", in the settings of "연속 입력"): each row stands for a condition skill D (any skill, also a derived form; the exact id the game gives) and the skills A whose

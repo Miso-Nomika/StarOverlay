@@ -1,7 +1,7 @@
 using System.Globalization;
 using StarOverlay.Framework;
 
-namespace StarOverlay.PreInput;
+namespace StarOverlay.RepeatInput;
 
 /// <summary>
 /// "연속 입력": the window lists the skills the player has used, each with its picture and "켜짐"/"꺼짐"; pressing a row switches the skill on or off,
@@ -26,7 +26,7 @@ public sealed class SkillRepeatPlugin : IPlugin
     private volatile bool _stopped;
     private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.13");
+    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.14");
 
     public void Load(IPluginContext context)
     {
@@ -105,7 +105,7 @@ public sealed class SkillRepeatPlugin : IPlugin
     {
         if (_model == null) return;
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        _model.Observe(SkillRepeat.RecentlyPressed(now, long.MaxValue).OrderBy(pair => pair.Seen).Select(pair => (pair.Skill, pair.Seen)));
+        _model.Observe(RecentSkills.Recent(now, long.MaxValue).OrderBy(pair => pair.Seen).Select(pair => (pair.Skill, pair.Seen)));
         _buffRules?.Observe(LiveCombat.Rows.FirstOrDefault(f => f.Self)?.Buffs ?? []);
         SkillRepeat.SetRules(_rules?.Active(), _buffRules?.Active());
         SkillRepeat.Set(_model.OnIds(), Interval(), _context?.Settings.Get(EarlyKey) != "false", EarlyMs()); // all forms of a switched-on skill

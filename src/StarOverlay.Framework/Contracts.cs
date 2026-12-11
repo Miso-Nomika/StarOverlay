@@ -194,6 +194,88 @@ public sealed record EditRowView(string Key, string Name, string Image, IReadOnl
 
 public sealed record EditCandidateView(string Key, string Name, string Image, string Detail);
 
+/// <summary>A number box of a form: its small <paramref name="Label"/> and its <paramref name="Value"/> (empty: not typed yet). Pressing it opens a number keypad in the window; <paramref name="Locked"/>: it is shown but cannot be changed now.</summary>
+public sealed record FormFieldView(string Key, string Label, string Value, bool Locked = false);
+
+/// <summary>
+/// What a form in the window of a plugin shows, from the top: the head line (<see cref="Title"/> left, <see cref="Note"/> right in grey), the number boxes side by side, a progress bar
+/// (<see cref="Progress"/> 0..1 with <see cref="ProgressText"/> on it; below 0: no bar), the state (a dot of <see cref="StateColor"/>, <see cref="State"/>, and <see cref="Detail"/> at the right in grey)
+/// and one wide button (<see cref="Action"/>; empty: none). <see cref="ActionStops"/>: the button stops something that runs (drawn as a stop button). The rows share the height of the window.
+/// </summary>
+public sealed record FormView
+{
+    public string Title { get; init; } = "";
+
+    public string Note { get; init; } = "";
+
+    public IReadOnlyList<FormFieldView> Fields { get; init; } = [];
+
+    public double Progress { get; init; } = -1;
+
+    public string ProgressText { get; init; } = "";
+
+    /// <summary>"#RRGGBB" of the filled part of the bar (empty: the usual blue).</summary>
+    public string ProgressColor { get; init; } = "";
+
+    public string State { get; init; } = "";
+
+    public string StateColor { get; init; } = "#9ea9bb";
+
+    public string Detail { get; init; } = "";
+
+    public string Action { get; init; } = "";
+
+    public bool ActionStops { get; init; }
+
+    /// <summary>Tabs above the form (fewer than two: none); pressing one sends ("tab", its index). <see cref="Tab"/> is the one shown.</summary>
+    public IReadOnlyList<string> Tabs { get; init; } = [];
+
+    public int Tab { get; init; }
+
+    /// <summary>A big count-down under the bar: when it ends (Unix ms of this PC; 0: none). The window counts it down by itself every second.</summary>
+    public long TimerEndsAtMs { get; init; }
+
+    /// <summary>The small grey words before the count-down ("남은 시간") and after it ("추정").</summary>
+    public string TimerLabel { get; init; } = "";
+
+    public string TimerNote { get; init; } = "";
+
+    /// <summary>Rows of a list under the head line (between the head and the state line).</summary>
+    public IReadOnlyList<FormRowView> Rows { get; init; } = [];
+
+    /// <summary>The grey line shown instead of the rows when there are none (empty: no list part).</summary>
+    public string RowsEmpty { get; init; } = "";
+
+    /// <summary>The look of the list rows (0: the form's own): the height of a row, the room between two rows and the size of the name (the tags are a little smaller).</summary>
+    public int RowHeight { get; init; }
+
+    public int RowGap { get; init; } = -1;
+
+    public int RowFont { get; init; }
+}
+
+/// <summary>A small coloured text of a form row: <paramref name="Label"/> in grey, then <paramref name="Value"/> in <paramref name="Color"/> ("#RRGGBB"; empty: white).</summary>
+public sealed record FormTagView(string Label, string Value, string Color = "");
+
+/// <summary>
+/// One row of the list of a form: a state dot (<see cref="Mark"/> "#RRGGBB"; empty: none), the name with small tags under it, and at the right a number box (<see cref="Field"/> = the key a typed
+/// number is sent with; empty: none) and an on/off switch (<see cref="On"/>; null: none) that sends ("switch:" + <see cref="Key"/>, "").
+/// </summary>
+public sealed record FormRowView(string Key, string Name)
+{
+    public string Mark { get; init; } = "";
+
+    public IReadOnlyList<FormTagView> Tags { get; init; } = [];
+
+    public string Field { get; init; } = "";
+
+    public string FieldLabel { get; init; } = "";
+
+    public string FieldValue { get; init; } = "";
+
+    public bool? On { get; init; }
+}
+
 /// <summary>What the user did in an editor widget: Action = add, delete, up, down, field or choice; Key = the row; Value = the field name (field), the key of the checklist line (choice) or empty.</summary>
 public sealed record EditOp(string Action, string Key, string Value);
 
@@ -222,6 +304,14 @@ public interface IUiRegistry
     }
 
     void AddLabel(string id, string title, Func<string> text);
+
+    /// <summary>
+    /// A form inside the window (<see cref="FormView"/>): number boxes typed with a keypad in the game, a progress bar, the state and one button. <paramref name="pressed"/> gets
+    /// (the key of a number box, the typed number) when a number was typed, or ("action", "") when the button was pressed. Hosts that do not draw forms ignore it.
+    /// </summary>
+    void AddForm(string id, Func<FormView> form, Action<string, string> pressed)
+    {
+    }
 
     /// <summary>A row inside the window: the label, a minus button, the current value and a plus button; the buttons call <paramref name="step"/> with -1 or +1.</summary>
     void AddStepper(string id, string label, Func<string> value, Action<int> step);
@@ -259,7 +349,7 @@ public sealed record SettingStatus(string Text, string Color);
 
 public interface ISettingRegistry
 {
-    /// <summary>A text, or a number when <paramref name="maximum"/> is above <paramref name="minimum"/>: edited with - / + that move it by <paramref name="step"/> (0 = a twentieth of the range).</summary>
+    /// <summary>A text, or a number when <paramref name="maximum"/> is above <paramref name="minimum"/>: edited with - / + that move it by <paramref name="step"/> (0 = a twentieth of the range; a negative step: typed with a number keypad in the game, for big numbers).</summary>
     void AddText(string key, string label, string defaultValue, int minimum = 0, int maximum = 0, int step = 0);
 
     void AddToggle(string key, string label, bool defaultValue);

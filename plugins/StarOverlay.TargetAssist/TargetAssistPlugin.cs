@@ -1,7 +1,7 @@
 using System.Globalization;
 using StarOverlay.Framework;
 
-namespace StarOverlay.TargetPick;
+namespace StarOverlay.CombatAssist;
 
 /// <summary>
 /// "전투 개선": with the centre correction on, the game targets the enemy nearest to the middle of the screen (it is left for another one only when that one is nearer to the
@@ -40,7 +40,7 @@ public sealed class TargetAssistPlugin : IPlugin
     private AirSkillModel? _air;
     private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("target.assist", "전투 개선 <dev>", "0.4.13");
+    public PluginInfo Info { get; } = new("target.assist", "전투 개선 <dev>", "0.4.14");
 
     public void Load(IPluginContext context)
     {
@@ -146,7 +146,7 @@ public sealed class TargetAssistPlugin : IPlugin
     {
         var settings = _context?.Settings;
         if (settings == null) return;
-        TargetAssist.SetSkillForms(_air?.SkyIds(), _air?.GroundIds());
+        TargetAssist.SetSkillForms(_air?.SkyIds(), _air?.GroundIds(), _air?.HeightIds());
         TargetAssist.SetNoCounterFollowUp(settings.Get(CounterSetting) == "true");
         var detect = int.TryParse(settings.Get(DetectSetting), NumberStyles.Integer, CultureInfo.InvariantCulture, out var d) ? d : TargetAssist.DefaultDetectDistance;
         var releaseDistance = int.TryParse(settings.Get(ReleaseDistSetting), NumberStyles.Integer, CultureInfo.InvariantCulture, out var r) ? r : TargetAssist.DefaultReleaseDistance;

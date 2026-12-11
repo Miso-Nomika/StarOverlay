@@ -1,8 +1,8 @@
 namespace StarOverlay.Framework;
 
 /// <summary>
-/// The skills the player chose to keep firing while their key is held (plugin "연속 입력"), and the skills pressed lately (the candidates
-/// to choose from). The service sends the choice to the in-game agent, which does the repeating.
+/// The skills the player chose to keep firing while their key is held (plugin "연속 입력"), and its conditional rules. The service sends the choice to the in-game agent,
+/// which does the repeating. (The skills pressed lately, its candidates, are <see cref="RecentSkills"/>.)
 /// </summary>
 public static class SkillRepeat
 {
@@ -20,7 +20,6 @@ public static class SkillRepeat
     private static bool _early = true;
     private static int _earlyMs = DefaultEarlyMs;
     private static bool _active;
-    private static readonly Dictionary<int, long> Pressed = [];
 
     /// <summary>Raised when the chosen skills or the interval changed (also with an empty list: the agent stops at once).</summary>
     public static event Action? Changed;
@@ -121,28 +120,6 @@ public static class SkillRepeat
         Changed?.Invoke();
     }
 
-    /// <summary>The agent saw this skill pressed.</summary>
-    public static void NotePressed(int skillId, long nowMs)
-    {
-        if (skillId <= 0) return;
-        lock (Gate) Pressed[skillId] = nowMs;
-    }
-
-    /// <summary>The skills pressed within the last <paramref name="maxAgeMs"/> ms, the latest first.</summary>
-    public static IReadOnlyList<(int Skill, long Seen)> RecentlyPressed(long nowMs, long maxAgeMs)
-    {
-        lock (Gate)
-        {
-            return Pressed.Where(pair => nowMs - pair.Value <= maxAgeMs).OrderByDescending(pair => pair.Value).Select(pair => (pair.Key, pair.Value)).ToArray();
-        }
-    }
-
-    /// <summary>Forgets the skills pressed (the spec changed: they are no skills of the new one). Nothing that was set (the skills to repeat, the rules) is touched.</summary>
-    public static void ClearPressed()
-    {
-        lock (Gate) Pressed.Clear();
-    }
-
     /// <summary>For tests: forget everything.</summary>
     public static void Reset()
     {
@@ -156,7 +133,6 @@ public static class SkillRepeat
             _holders = 0;
             _rules = [];
             _buffRules = [];
-            Pressed.Clear();
         }
     }
 }

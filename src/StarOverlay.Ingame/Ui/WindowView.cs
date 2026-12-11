@@ -35,6 +35,7 @@ internal sealed class WindowView
     readonly List<TextMeshProUGUI> _labels = new();
     ChatPanel _chatPanel;
     IconStrip _strip;
+    FormPanel _formPanel;
     TextMeshProUGUI _footPlace;
     TextMeshProUGUI _footTime;
     GameObject _footReset;      // the meter's reset button at the end of the footer, shown while the header (and with it the header's reset button) is hidden
@@ -142,6 +143,7 @@ internal sealed class WindowView
     {
         _chatPanel?.Tick();
         if (_dto != null && (_dto.Bare || !_dto.Layout.Collapsed)) _strip?.Tick();
+        if (_dto != null && !_dto.Layout.Collapsed) _formPanel?.Tick();
     }
 
     // ---- bare window: only the icons and one small corner handle
@@ -444,6 +446,7 @@ internal sealed class WindowView
         var labelIndex = 0;
         var chatShown = false;
         var iconsShown = false;
+        var formShown = false;
         var footerShown = false;
 
         if (dto.Id == UiRoot.RootId)
@@ -511,6 +514,14 @@ internal sealed class WindowView
                     row.Place(0, y, bodyWidth, 26);
                     row.ShowStepper(widget.Title, widget.Text, direction => _root.Send(new CommandDto { Window = Id, Action = CommandAction.Press, Key = "step:" + stepperId + ":" + direction }));
                     y += 30;
+                    break;
+                }
+                case WidgetKind.Form when !formShown:
+                {
+                    // a form takes the rest of the body: its rows share that height
+                    formShown = true;
+                    _formPanel ??= new FormPanel(_root, Id, _body.transform);
+                    y += _formPanel.Apply(widget, y, bodyWidth, Math.Max(40, bodyHeight - y));
                     break;
                 }
                 case WidgetKind.Meter:
@@ -636,6 +647,7 @@ internal sealed class WindowView
         for (var i = labelIndex; i < _labels.Count; i++) _labels[i].gameObject.SetActive(false);
         if (!chatShown && _chatPanel != null) _chatPanel.Hide();
         if (!iconsShown && _strip != null) _strip.Hide();
+        if (!formShown && _formPanel != null) _formPanel.Hide();
         if (!footerShown && _footPlace != null)
         {
             _footPlace.gameObject.SetActive(false);

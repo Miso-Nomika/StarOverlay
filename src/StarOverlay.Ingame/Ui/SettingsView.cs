@@ -378,8 +378,12 @@ internal sealed partial class SettingsView
 
         if (setting.Kind == "tool") return HintTop + ToolValueHeight(setting, width) + hint + 2; // the name, the state line, the grey line
         if (setting.Kind == "secret") return RowHeight + 22;
-        return hint > 0 ? RowHeight + hint : RowHeight;
+        var plain = hint > 0 ? RowHeight + hint : RowHeight;
+        return setting.Keypad && _comboOpen == setting.Key ? plain + PadHeight : plain; // an open keypad is part of the row
     }
+
+    const double PadHeight = 4 * 29 + 38; // the typed number and four rows of keys
+    string _pad = ""; // the digits typed on the keypad of the open number setting
 
     const double HintTop = 28;       // the line(s) under the name start here
     const double MultilineFoot = 34; // the room under a long text for its button
@@ -587,6 +591,18 @@ internal sealed partial class SettingsView
             });
             if (open) _comboRow = (setting, y, right + x, choiceWidth);
         }
+        else if (setting.Max > setting.Min && setting.Keypad)
+        {
+            // a big number: the value is a button that opens a keypad in the row (typed here in the game, not in a window of the service)
+            var open = _comboOpen == setting.Key;
+            Btn(back.transform, (setting.Value.Length > 0 ? setting.Value : "입력") + (open ? "  ▲" : "  ▼"), right - 150, 3, 150, 24, open ? ButtonOn : Button, () =>
+            {
+                _comboOpen = open ? "" : setting.Key;
+                _pad = "";
+                Dirty();
+            });
+            if (open) Keypad(back.transform, setting, h - PadHeight + 4, right);
+        }
         else if (setting.Max > setting.Min)
         {
             int.TryParse(setting.Value, out var current);
@@ -613,6 +629,38 @@ internal sealed partial class SettingsView
             value.fontSizeMin = 10f;
             value.fontSizeMax = 15f;
         }
+    }
+
+    /// <summary>The number keypad of a number setting, at the bottom of its row: the typed number, the keys 1-9, delete, 0 and OK (OK sends the number; the service keeps it in the range).</summary>
+    void Keypad(Transform row, SettingDto setting, double top, double right)
+    {
+        const double width = 200;
+        var left = right - width;
+        var display = UiKit.Box("Pad", row, new Color(0.04f, 0.05f, 0.07f, 1f));
+        UiKit.Place(display.gameObject, left, top, width, 30);
+        Text(display.transform, _pad.Length == 0 ? "숫자를 누르세요" : _pad, 8, 0, width - 16, 30, 17, _pad.Length == 0 ? new Color(0.5f, 0.55f, 0.62f, 1f) : Color.white, TextAlignmentOptions.MidlineRight);
+        var cell = (width - 6) / 3;
+        string[] keys = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "←", "0", "확인" };
+        for (var i = 0; i < keys.Length; i++)
+        {
+            var key = keys[i];
+            Btn(row, key, left + i % 3 * (cell + 3), top + 34 + i / 3 * 29, cell, 26, key == "확인" ? ButtonOn : Button, () => PadPress(setting, key));
+        }
+    }
+
+    void PadPress(SettingDto setting, string key)
+    {
+        if (key == "←") _pad = _pad.Length > 0 ? _pad[..^1] : "";
+        else if (key == "확인")
+        {
+            if (_pad.Length == 0) return;
+            long.TryParse(_pad, out var number);
+            _root.Send(new CommandDto { Window = _plugin, Action = CommandAction.Set, Key = setting.Key, Value = Math.Clamp(number, setting.Min, setting.Max).ToString() });
+            _comboOpen = "";
+            _pad = "";
+        }
+        else if (_pad.Length < 10) _pad = (_pad == "0" ? "" : _pad) + key;
+        Dirty();
     }
 
     /// <summary>The text of a choice as shown: a file name without ".gguf", very short ones (cpu / gpu) in capitals.</summary>

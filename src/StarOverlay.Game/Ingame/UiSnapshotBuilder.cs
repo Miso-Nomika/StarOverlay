@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using StarOverlay.Core.Mods;
@@ -26,26 +27,52 @@ public interface IIngameHooks
     /// <summary>Puts text on the Windows clipboard (a chat message the user chose to copy).</summary>
     void CopyText(string text);
 
-    /// <summary>Romaji and Korean translation for a Japanese chat line (empty strings when none).</summary>
-    (string Roman, string Translation) Gloss(ChatLineView line);
+    /// <summary>Romaji and Korean translation for a Japanese chat line (empty strings when none). <paramref name="request"/>: a line without a translation yet is sent to the translator (only the lines the chat window shows).</summary>
+    (string Roman, string Translation) Gloss(ChatLineView line, bool request);
 }
 
 /// <summary>
 /// Turns the plugin host's registrations (labels, meters, chats, buttons, settings) into the snapshot the agent draws.
 /// The plugin API is unchanged: plugins register into <see cref="PluginHost"/> exactly as before.
 /// </summary>
+/// <summary>The messages each chat window shows on the screen now (by line id), as the in-game window reported them: only these are sent to the translator.</summary>
+public static class ChatSeen
+{
+    static readonly object Gate = new();
+    static readonly Dictionary<string, HashSet<long>> Windows = new(StringComparer.Ordinal);
+
+    public static void Set(string window, IEnumerable<long> ids)
+    {
+        lock (Gate) Windows[window] = ids.ToHashSet();
+    }
+
+    public static IReadOnlySet<long> Of(string window)
+    {
+        lock (Gate) return Windows.TryGetValue(window, out var ids) ? ids : new HashSet<long>();
+    }
+
+    /// <summary>The in-game side went away (the game closed or reconnects): no window shows anything until it reports again.</summary>
+    public static void Clear()
+    {
+        lock (Gate) Windows.Clear();
+    }
+}
+
 public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
 {
     public const string RootWindowId = "root";
 
     /// <summary>The in-game settings window of a plugin is stored under "&lt;plugin id&gt;:settings".</summary>
     public const string SettingsSuffix = ":settings";
-    public const int MaxChatLines = 60;
     const string TranslationModelKey = "translate-model";
     const string ToolDeleteKey = "translate-delete";
     const string ToolDownloadKey = "translate-download";
 
-    public List<WindowDto> Build()
+    /// <summary>
+    /// The snapshot of every window. Chat widgets carry their values but no lines: with <paramref name="chats"/> the lines of the chats whose window is
+    /// shown are put there (translated as <see cref="ChatSeen"/> says), for <see cref="ChatFeed"/>; without it they are not read at all.
+    /// </summary>
+    public List<WindowDto> Build(List<ChatSource>? chats = null)
     {
         var host = hooks.Host;
         var windows = new List<WindowDto>();
@@ -62,6 +89,7 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         foreach (var chat in host.Chats) Note(chat.PluginId);
         foreach (var icons in host.Icons) Note(icons.PluginId);
         foreach (var stepper in host.Steppers) Note(stepper.PluginId);
+        foreach (var form in host.Forms) Note(form.PluginId);
         foreach (var editor in host.Editors) Note(editor.PluginId);
         foreach (var button in host.FrameButtons) Note(button.PluginId);
         foreach (var setting in host.Settings) Note(setting.PluginId);
@@ -77,6 +105,9 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
 
             foreach (var stepper in host.Steppers.Where(s => s.PluginId == id))
                 window.Widgets.Add(new WidgetDto { Kind = WidgetKind.Stepper, Id = stepper.Id, Title = stepper.Label, Text = Safe(stepper.Value) });
+
+            foreach (var form in host.Forms.Where(f => f.PluginId == id))
+                if (ToForm(form.Form) is { } dto) window.Widgets.Add(new WidgetDto { Kind = WidgetKind.Form, Id = form.Id, Form = dto });
 
             foreach (var meter in host.Meters.Where(m => m.PluginId == id))
             {
@@ -98,6 +129,7 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
                 window.Widgets.Add(widget);
             }
 
+            var windowChats = new List<(WidgetDto Widget, Func<IReadOnlyList<ChatLineView>> Lines)>();
             foreach (var chat in host.Chats.Where(c => c.PluginId == id))
             {
                 var widget = new WidgetDto
@@ -107,16 +139,9 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
                     Empty = chat.Empty,
                     TextSize = Safe(chat.TextSize, 0),
                     LineGap = Safe(chat.LineGap, 0),
+                    WorldChannel = LiveChat.WorldChannel,
                 };
-                var world = LiveChat.WorldChannel;
-                widget.WorldChannel = world;
-                var lines = VisibleChat(Safe(chat.Lines), world);
-                foreach (var line in lines.Skip(Math.Max(0, lines.Count - MaxChatLines)))
-                {
-                    var (roman, translation) = SafeGloss(line);
-                    widget.Lines.Add(ToChatLine(line, roman, translation));
-                }
-
+                windowChats.Add((widget, chat.Lines));
                 window.Widgets.Add(widget);
             }
 
@@ -196,10 +221,31 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
             // a window that only shows icons (the editor widget lives in its settings window) is drawn bare, with only a small handle, once its
             // top tab is hidden; while it is on, it keeps its top tab so it can be found when no icon is there
             window.Bare = window.Layout.HeaderHidden && window.Widgets.Any(w => w.Kind == WidgetKind.Icons) && window.Widgets.All(w => w.Kind is WidgetKind.Icons or WidgetKind.Editor);
-            if (!window.Layout.WindowHidden) windows.Add(window); // "숨김": the plugin works, its window is not sent, so nothing is drawn
+            if (window.Layout.WindowHidden) continue; // "숨김": the plugin works, its window is not sent, so nothing is drawn
+            windows.Add(window);
+            if (chats is null) continue;
+            foreach (var (widget, lines) in windowChats)
+                chats.Add(new ChatSource(id, widget.Id, ChatMeta(widget), ChatLines(id, Safe(lines), widget.WorldChannel)));
         }
 
         return windows;
+    }
+
+    /// <summary>The values of a chat widget other than its lines: when one of them changes, the agent gets all lines again.</summary>
+    static string ChatMeta(WidgetDto widget) => widget.Empty + "\u0001" + widget.TextSize + "\u0001" + widget.LineGap + "\u0001" + widget.WorldChannel;
+
+    List<ChatLineDto> ChatLines(string window, IReadOnlyList<ChatLineView> all, int world)
+    {
+        var lines = VisibleChat(all, world);
+        var seen = ChatSeen.Of(window);
+        var list = new List<ChatLineDto>(lines.Count);
+        foreach (var line in lines)
+        {
+            var (roman, translation) = SafeGloss(line, seen.Contains(LineId(line)));
+            list.Add(ToChatLine(line, roman, translation));
+        }
+
+        return list;
     }
 
     static string FormatElapsed(DateTime started)
@@ -235,11 +281,11 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
     }
 
     // the translator is optional; its failure must not cost the whole chat window
-    (string, string) SafeGloss(ChatLineView line)
+    (string, string) SafeGloss(ChatLineView line, bool request)
     {
         try
         {
-            var (roman, translation) = hooks.Gloss(line);
+            var (roman, translation) = hooks.Gloss(line, request);
             return (roman ?? "", translation ?? "");
         }
         catch (Exception)
@@ -333,7 +379,8 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         {
             dto.Min = setting.Minimum;
             dto.Max = setting.Maximum;
-            dto.Step = setting.Step;
+            dto.Step = Math.Max(0, setting.Step);
+            dto.Keypad = setting.Step < 0; // a negative step: typed with the number keypad in the game
         }
         else if (setting.Key == "translate-prompt" || dto.Value.Length > 60)
         {
@@ -444,13 +491,65 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
     };
 
     /// <summary>A stable id for a chat line so the agent can tell new lines from old ones.</summary>
-    public static long LineId(ChatLineView line)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(line.At.Ticks + "|" + line.Channel + "|" + line.Name + "|" + line.Text));
-        return BitConverter.ToInt64(bytes, 0) & long.MaxValue;
-    }
+    public static long LineId(ChatLineView line) =>
+        LineIds.GetValue(line, view =>
+        {
+            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(view.At.Ticks + "|" + view.Channel + "|" + view.Name + "|" + view.Text));
+            return new StrongBox<long>(BitConverter.ToInt64(bytes, 0) & long.MaxValue);
+        }).Value;
+
+    // a line (an unchanging record, kept by the chat for as long as it is shown) gets its hash once, not ten times a second
+    static readonly ConditionalWeakTable<ChatLineView, StrongBox<long>> LineIds = new();
 
     // plugin callbacks can throw; one broken plugin must not stop the whole snapshot
+    /// <summary>The form a plugin shows now as the message form; null when the plugin failed on it (the widget is left out).</summary>
+    static FormDto? ToForm(Func<FormView> form)
+    {
+        try
+        {
+            var view = form();
+            if (view is null) return null;
+            return new FormDto
+            {
+                Title = view.Title ?? "",
+                Note = view.Note ?? "",
+                Fields = (view.Fields ?? []).Select(f => new FormFieldDto { Key = f.Key, Label = f.Label, Value = f.Value ?? "", Locked = f.Locked }).ToList(),
+                Progress = view.Progress < 0 || double.IsNaN(view.Progress) ? -1 : (int)Math.Round(Math.Clamp(view.Progress, 0, 1) * 1000),
+                ProgressText = view.ProgressText ?? "",
+                ProgressColor = view.ProgressColor ?? "",
+                State = view.State ?? "",
+                StateColor = view.StateColor ?? "",
+                Detail = view.Detail ?? "",
+                Action = view.Action ?? "",
+                ActionStops = view.ActionStops,
+                Tabs = (view.Tabs ?? []).ToList(),
+                Tab = view.Tab,
+                TimerEndsAtMs = view.TimerEndsAtMs,
+                TimerLabel = view.TimerLabel ?? "",
+                TimerNote = view.TimerNote ?? "",
+                RowsEmpty = view.RowsEmpty ?? "",
+                RowHeight = view.RowHeight,
+                RowGap = view.RowGap,
+                RowFont = view.RowFont,
+                Rows = (view.Rows ?? []).Select(r => new FormRowDto
+                {
+                    Key = r.Key,
+                    Name = r.Name ?? "",
+                    Mark = r.Mark ?? "",
+                    Tags = (r.Tags ?? []).Select(t => new FormTagDto { Label = t.Label ?? "", Value = t.Value ?? "", Color = t.Color ?? "" }).ToList(),
+                    Field = r.Field ?? "",
+                    FieldLabel = r.FieldLabel ?? "",
+                    FieldValue = r.FieldValue ?? "",
+                    Switch = r.On switch { true => 1, false => 2, null => 0 },
+                }).ToList(),
+            };
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     static string Safe(Func<string> text)
     {
         try

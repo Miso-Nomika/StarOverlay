@@ -34,6 +34,9 @@ internal sealed class UiRoot
     /// <summary>Screen pixels per reference pixel (the canvas scaler's factor); used to turn drag distances into reference pixels.</summary>
     public static float Scale { get; private set; } = 1f;
 
+    /// <summary>The pipe to the service (the chat store asks it for all lines again).</summary>
+    public PipeLink Link => _link;
+
     public void Send(CommandDto command) => _link.Send(new Envelope { T = MessageType.Cmd, V = Protocol.Protocol.Version, Cmd = command });
 
     /// <summary>Shows or hides every window of ours at once (the whole canvas): they are drawn only while the game shows its chat input bar.</summary>

@@ -1,7 +1,7 @@
 using System.Text.Json;
 using StarOverlay.Framework;
 
-namespace StarOverlay.PreInput;
+namespace StarOverlay.RepeatInput;
 
 /// <summary>
 /// The data of the "연속 입력" window: the skills the player has used (shown as rows with their picture, in the order they were first used) and

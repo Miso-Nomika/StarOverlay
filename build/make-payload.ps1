@@ -4,7 +4,7 @@
 #   ingame\   BepInEx loader + our in-game agent + font + icons + Unity libraries
 #   plugins\  the standard plugins (dps.meter, chat, party.join, buff.tracker)
 # Needs: the game's interop assemblies in artifacts\ingame-refs (build\collect-interop.ps1 on a PC with the game, once).
-param([string]$Version = '0.4.13', [switch]$Dev)
+param([string]$Version = '0.4.14', [switch]$Dev)
 $ErrorActionPreference = 'Stop'
 $userDotnet = Join-Path $env:USERPROFILE '.dotnet'
 if (Test-Path (Join-Path $userDotnet 'dotnet.exe')) { $env:PATH = "$userDotnet;$env:PATH"; $env:DOTNET_ROOT = $userDotnet } # a per-user SDK wins over a runtime-only install
@@ -44,7 +44,8 @@ $plugins = @(
     @{ Id = 'skill.repeat'; Project = 'StarOverlay.SkillRepeat'; Assets = $null },
     @{ Id = 'quick.preset'; Project = 'StarOverlay.QuickPreset'; Assets = $null },
     @{ Id = 'target.assist'; Project = 'StarOverlay.TargetAssist'; Assets = $null },
-    @{ Id = 'packet.debug'; Project = 'StarOverlay.PacketDebug'; Assets = $null }
+    @{ Id = 'packet.debug'; Project = 'StarOverlay.PacketDebug'; Assets = $null },
+    @{ Id = 'trade.auto'; Project = 'StarOverlay.TradeAuto'; Assets = $null }
 )
 # a plugin whose name carries "<dev>" (new("id", "name <dev>", ...) in its plugin class) is still in development or for developers: only the development build (-Dev) has it
 function Test-DevPlugin($project) {

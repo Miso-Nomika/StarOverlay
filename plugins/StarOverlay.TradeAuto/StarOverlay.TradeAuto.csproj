@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>StarOverlay.TradeExchange</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(DevTools)' == 'true'">
+    <!-- a development build (build/release.ps1 -Dev): TradeDiag.Write is [Conditional("DEV_TOOLS")], so without this the plugin's own lines (the sale's notes, the hints, the favourites)
+         were left out of trade-diag.txt -->
+    <DefineConstants>$(DefineConstants);DEV_TOOLS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StarOverlay.Framework.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\StarOverlay.Framework\StarOverlay.Framework.csproj" />
+    <ProjectReference Include="..\..\src\StarOverlay.Services\StarOverlay.Services.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -5,6 +5,7 @@ using Panda.ZGame;
 using Panda.ZInput;
 using StarOverlay.Ingame.Protocol;
 using UnityEngine;
+using static StarOverlay.Ingame.Skills.SkillGame;
 
 namespace StarOverlay.Ingame.Skills;
 
@@ -17,6 +18,33 @@ static partial class HeldSkillRepeater
         public int Stacks = 1; // ... with at least this many stacks
         public List<int> D = new(); // the skills that may go out in place of A, in the order they are tried (a rule by a skill has one; a rule by a buff may list a skill and its derived form)
         public HashSet<int> A = new();
+        public bool Spent; // a rule by a buff: its D has gone out (or was waited for in vain) since the buff appeared; until the buff is gone again, A is no longer held back for it
+    }
+
+    /// <summary>Every frame: a rule by a buff whose buff is gone (or below its stacks) holds A back for its D again the next time the buff appears, also when A was not pressed in between.</summary>
+    static void RearmBuffRules()
+    {
+        if (!_active) return;
+        foreach (var rule in _rules)
+            if (rule.Spent && BuffStacks(rule.Buff) < rule.Stacks) rule.Spent = false;
+    }
+
+    /// <summary>
+    /// A skill D that shows in a slot and has nothing that keeps it from use for longer than a moment, so the game turns it down only because another skill is still running. IsInSkillCd alone is not enough: a D used
+    /// seconds before (measured: 1431, 3.8 s after it went out) still said "not cooling down" while the game turned it down, so the slot's cooldown, the click cooldown, a disabled or silenced skill and its resources count too.
+    /// </summary>
+    static bool ConditionShownOffCooldown(int id)
+    {
+        try
+        {
+            if (!_slotShown.TryGetValue(id, out var data) || data == null) return false;
+            if (data.IsInSkillCd || data.IsInClickCd || data.SlotIsInCD() || data.IsDisable || data.IsSilent()) return false;
+            return data.CheckSkillResCanUsed(out _);
+        }
+        catch (Exception)
+        {
+            return false; // not readable: A is not held back
+        }
     }
 
     static List<Rule> _rules = new();
@@ -38,7 +66,7 @@ static partial class HeldSkillRepeater
         /// <summary>Notes the game's answer to a fired D; true when the game has turned D down for over a second in a row, so the skill may go out.</summary>
         public static bool GaveUp(bool taken, float now)
         {
-            if (now - _lastTryAt > 0.5f) _failSince = 0f; // the turned-down tries must follow each other: an old one does not count
+            if (now - _lastTryAt > Math.Max(0.5f, _interval / 1000f + 0.1f)) _failSince = 0f; // the turned-down tries must follow each other (at every frame, or one per interval when the pre-input is off): an old one does not count
             _lastTryAt = now;
             if (taken)
             {
@@ -82,18 +110,6 @@ static partial class HeldSkillRepeater
     /// The skill data of a condition skill, found by its skill number: the data of the slot that shows that skill now (it shows in one of the slots 1 to 12 while it can be used), and whether the
     /// game would take it now (the game's own check: cooldown, resources, another skill running). No key and no slot number is looked at.
     /// </summary>
-    static bool SafeSky(SkillControlData data)
-    {
-        try
-        {
-            return data != null && data.CanPlayInSky;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
     static bool ConditionReady(int id, out SkillControlData data, out ZSkillInputMgr mgr)
     {
         data = null;
@@ -101,7 +117,7 @@ static partial class HeldSkillRepeater
         try
         {
             if (!StarOverlay.Ingame.Ui.GameLua.Ready) return false;
-            var comp = StarOverlay.Ingame.Targeting.TargetAssistBridge.Manager()?.PlayerEnt?.SkillInputComp;
+            var comp = Player()?.SkillInputComp;
             if (comp == null) return false;
             mgr = comp.SkillInputMgr;
             if (_slotScanFrame != Time.frameCount)
@@ -139,12 +155,14 @@ static partial class HeldSkillRepeater
     /// fired in its place by its skill number and A is not (true). Everything is by skill number: no key, slot or key event is involved, so a held key and a fast clicking behave alike.
     /// D turned down for a moment (another skill is running) is tried again by the caller, A does not take its place; only a D that the game has not taken for a whole second lets A go.
     /// </summary>
-    static bool TryConditionFire(SkillControlData aData)
+    static bool TryConditionFire(SkillControlData aData, bool mayWait = true)
     {
         if (_firingCondition || !_active || _rules.Count == 0 || aData == null) return false; // the rules belong to "연속 입력"
         var idA = RowId(aData);
         if (idA <= 0) return false;
         var ruleIndex = -1;
+        Rule waitFor = null; // a rule by a buff whose buff has just appeared and whose D the game turns down only for the moment: A waits for that D instead of going out
+        int waitD = 0;
         foreach (var rule in _rules)
         {
             ruleIndex++;
@@ -152,6 +170,7 @@ static partial class HeldSkillRepeater
             var stacks = rule.Buff > 0 ? BuffStacks(rule.Buff) : 0;
             if (rule.Buff > 0 && stacks < rule.Stacks) // a rule by a buff: only while the character has it (with enough stacks) at this press
             {
+                rule.Spent = false; // the next time the buff appears, its D goes out first again
                 DevConditionRule(idA, ruleIndex, rule, stacks, 0);
                 continue;
             }
@@ -168,7 +187,19 @@ static partial class HeldSkillRepeater
             }
 
             DevConditionRule(idA, ruleIndex, rule, stacks, idD);
-            if (idD == 0) continue;
+            if (idD == 0)
+            {
+                if (waitFor == null && rule.Buff > 0 && !rule.Spent)
+                    foreach (var d in rule.D)
+                        if (ConditionShownOffCooldown(d))
+                        {
+                            waitFor = rule;
+                            waitD = d;
+                            break;
+                        }
+
+                continue;
+            }
             var fired = false;
             _firingCondition = true;
             try
@@ -181,7 +212,11 @@ static partial class HeldSkillRepeater
             }
 
             _slotScanFrame = -1; // a skill went out: the slots may differ now
-            if (fired) Report(idD);
+            if (fired)
+            {
+                Report(idD);
+                if (rule.Buff > 0) rule.Spent = true;
+            }
             if (Cond.GaveUp(fired, Time.realtimeSinceStartup))
             {
                 DevConditionGiveUp(idD, idA);
@@ -193,6 +228,23 @@ static partial class HeldSkillRepeater
             Cond.Fired = fired;
             DevConditionFired(idA, idD, fired, dData, aData);
             DevConditionOutcome(idA, "the condition skill " + idD + " goes out in place (the game took it: " + fired + ")");
+            return true;
+        }
+
+        if (waitFor != null && mayWait)
+        {
+            // the buff has just appeared and its D is in a slot, off cooldown, but the game turns it down for the moment: A does not go out (it would come once more before D), D is tried
+            // again at the next frame. A D the game has not taken for a whole second lets A go, and A is not held back again until the buff is gone and comes back.
+            if (Cond.GaveUp(false, Time.realtimeSinceStartup))
+            {
+                waitFor.Spent = true;
+                DevConditionOutcome(idA, "gave up waiting for the condition skill " + waitD + " of the new buff for over a second: the skill goes out as itself");
+                return false;
+            }
+
+            Cond.Tried = true;
+            Cond.Fired = false;
+            DevConditionWait(idA, waitD);
             return true;
         }
 

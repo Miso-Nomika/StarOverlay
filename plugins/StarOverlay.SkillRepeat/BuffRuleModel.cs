@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using StarOverlay.Framework;
 
-namespace StarOverlay.PreInput;
+namespace StarOverlay.RepeatInput;
 
 /// <summary>
 /// The conditional rules of buffs ("조건부 발동" by a buff, in the settings of "연속 입력"): each row stands for a buff B of the player's own character with the stacks it must have at least ("중첩 N 이상"),

@@ -71,6 +71,27 @@ public sealed partial class GameCapture
 
     readonly System.Collections.Concurrent.ConcurrentDictionary<uint, int> _historyCalls = new();
 
+    static int _chatTraceLines;
+
+    /// <summary>Development builds only: one line per history request/answer in chat-diag.txt (at most 1000 lines per run).</summary>
+    [System.Diagnostics.Conditional("DEV_TOOLS")]
+    static void TraceChat(string text)
+    {
+        if (_chatTraceLines >= 1000) return;
+        _chatTraceLines++;
+        try
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarOverlay");
+            Directory.CreateDirectory(folder);
+            using var file = new FileStream(Path.Combine(folder, "chat-diag.txt"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            var bytes = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:HH:mm:ss.fff} {text}{Environment.NewLine}");
+            file.Write(bytes, 0, bytes.Length);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     /// <summary>The game asks for the chat history of a channel: remember which channel the answer will be about.</summary>
     internal void OnChatHistoryCall(ReadOnlySpan<byte> payload, uint callId, ExtraPacketData _)
     {
@@ -79,6 +100,7 @@ public sealed partial class GameCapture
             var request = GetChipChatRecordsRequest.Parser.ParseFrom(Unwrap(payload));
             if (_historyCalls.Count > 64) _historyCalls.Clear();
             _historyCalls[callId] = (int)request.ChannelType;
+            TraceChat($"history request: channel {request.ChannelType} ({LiveChat.ChannelName((int)request.ChannelType)}), record num {request.RecordNum}, desc msg id {request.DescMsgId}, target id {request.TargetId}");
         }
         catch (Exception ex)
         {
@@ -112,6 +134,8 @@ public sealed partial class GameCapture
             var reply = GetChipChatRecordsReply.Parser.ParseFrom(Unwrap(payload));
             if (reply.ErrCode != 0)
             {
+                _historyCalls.TryGetValue(callId, out var failedType);
+                TraceChat($"history reply: channel {failedType} ({LiveChat.ChannelName(failedType)}), received {reply.MultiMsgList.Count}, added 0, error code {reply.ErrCode}");
                 return;
             }
 
@@ -124,6 +148,7 @@ public sealed partial class GameCapture
                 if (LiveChat.Add(message.MsgId, channel, message.SendCharInfo?.Name ?? "", ChatItems.Compose(message.MsgInfo).Text, SaidAt(message.Timestamp), links: ChatItems.Compose(message.MsgInfo).Links, self: IsMine(message.SendCharInfo), charId: message.SendCharInfo?.CharID ?? 0)) added++;
             }
 
+            TraceChat($"history reply: channel {type} ({channel}), received {reply.MultiMsgList.Count}, added {added}, error code {reply.ErrCode}");
         }
         catch (Exception ex)
         {

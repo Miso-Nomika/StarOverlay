@@ -21,6 +21,7 @@
     <Project Path="plugins/StarOverlay.TargetAssist/StarOverlay.TargetAssist.csproj" />
     <Project Path="plugins/StarOverlay.PacketDebug/StarOverlay.PacketDebug.csproj" />
     <Project Path="plugins/StarOverlay.Chat/StarOverlay.Chat.csproj" />
+    <Project Path="plugins/StarOverlay.TradeAuto/StarOverlay.TradeAuto.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/StarOverlay.HelloPlugin/StarOverlay.HelloPlugin.csproj" />

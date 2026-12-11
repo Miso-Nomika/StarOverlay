@@ -7,7 +7,7 @@ namespace StarOverlay.Ingame.Protocol;
 public static class Protocol
 {
     /// <summary>Raised when the message set changes in a way an older side cannot read.</summary>
-    public const int Version = 2; // 2: the plugin states are one "state" message, game operations are "call" / "call-result"
+    public const int Version = 3; // 2: the plugin states are one "state" message, game operations are "call" / "call-result"; 3: chat lines come as "chat" messages (full, then only changes)
 
     /// <summary>Largest line either side accepts. A meter snapshot is small; a long 20-person raid record is a few MB.</summary>
     public const int MaxLineBytes = 8 * 1024 * 1024;

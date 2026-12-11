@@ -56,6 +56,7 @@ public class AgentBehaviour : MonoBehaviour
             while (budget-- > 0 && Link.TryDequeue(out var message))
             {
                 if (message.T == MessageType.Ui && message.Windows != null) _pending = message.Windows; // only the newest matters
+                else if (message.T == MessageType.Chat && message.Chat != null) ChatStore.Apply(message.Chat, Link); // every one, in order (each builds on the one before)
                 else if (message.T == MessageType.Assets && message.Root != null) _ui.AssetsRoot = message.Root;
                 else if (message.T == MessageType.Records) _ui.OnRecords(message.Window, message.Records);
                 else if (message.T == MessageType.Record) _ui.OnRecord(message.Window, message.Record);
@@ -71,6 +72,8 @@ public class AgentBehaviour : MonoBehaviour
                 _pending = null;
                 _ui.Apply(windows);
             }
+
+            ChatStore.Tick(Link);
 
         }
         catch (Exception e)
@@ -97,7 +100,8 @@ public class AgentBehaviour : MonoBehaviour
                 break;
             case StateKey.Target when ProtocolJson.ReadState<TargetDto>(state) is { } target:
                 Targeting.TargetAssistBridge.Apply(target, Link);
-                Skills.HeldSkillRepeater.ApplyCombat(target, Link);
+                Skills.CombatForms.Apply(target); // its skill forms and "공중 반격 후속 끄기"
+                Skills.HeldSkillRepeater.ReportPresses(target.Active, Link); // its list of skills pressed lately
                 break;
             case StateKey.DevLog when ProtocolJson.ReadState<DevLogDto>(state) is { } devLog:
                 StickerCache.DevLogActive = devLog.Active; // development build: the logs are written only while the packet viewer is on

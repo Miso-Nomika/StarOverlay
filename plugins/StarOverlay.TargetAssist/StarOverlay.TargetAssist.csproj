@@ -4,7 +4,7 @@
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <RootNamespace>StarOverlay.TargetPick</RootNamespace>
+    <RootNamespace>StarOverlay.CombatAssist</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>
