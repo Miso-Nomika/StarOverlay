@@ -364,6 +364,9 @@ public interface IPluginSettings
     string? Get(string key);
 
     void Set(string key, string value);
+
+    /// <summary>Removes every value whose key starts with <paramref name="prefix"/> (also from the saved file); returns how many went. Nothing is saved when none matched.</summary>
+    int RemoveStartingWith(string prefix) => 0;
 }
 
 /// <summary>A coloured line under a setting. <paramref name="Color"/> is "#RRGGBB".</summary>

@@ -4,7 +4,8 @@ namespace StarOverlay.CollectFinder;
 
 /// <summary>A collectable of the scene as the game told it: <see cref="Kind"/> 2 = a treasure chest, 0 = something to read.</summary>
 /// <see cref="Opened"/>: the server's personal states of the map have it opened or picked up (and the game does not show it).
-internal sealed record CollectItem(int Uid, int Kind, int ConfigId, double X, double Y, double Z, bool Spawned, bool Read, string Name, int Template = 0, bool Opened = false)
+/// <see cref="Avail"/>: whether the game would make it now by its own rule (<see cref="CollectMap.ParseAvail"/>): 1 yes, -1 no, 0 not known (made only when set off, or not read).
+internal sealed record CollectItem(int Uid, int Kind, int ConfigId, double X, double Y, double Z, bool Spawned, bool Read, string Name, int Template = 0, bool Opened = false, int Avail = 0)
 {
     internal const int Chest = 2;
     internal const int Book = 0;
@@ -20,10 +21,34 @@ internal sealed record CollectEntry(int Uid, int Kind, int ConfigId, double X, d
 
 /// <summary>
 /// The map's collectables (<see cref="CollectScripts.Tables"/>, once per map), the things to read already read (then, and again after a pick-up) and the collectables the server's
-/// personal states have opened (<see cref="ParseStates"/>; null: not known, the guesses of <see cref="CollectTracker"/> stand in).
+/// personal states have opened (<see cref="ParseStates"/>; null: not known, nothing counts as opened then but what the handbook has and what was opened here).
 /// </summary>
-internal sealed record CollectMap(int Scene, long CharId, IReadOnlyList<CollectEntry> Entries, IReadOnlySet<int> Read, IReadOnlySet<int>? Opened = null)
+internal sealed record CollectMap(int Scene, long CharId, IReadOnlyList<CollectEntry> Entries, IReadOnlySet<int> Read, IReadOnlySet<int>? Opened = null, IReadOnlyDictionary<int, int>? Avail = null)
 {
+    /// <summary>
+    /// The answer of the agent's "collect.avail": for each collectable asked whether the game would make it now, by the rule the game itself follows (its CollectionEntityTable
+    /// row's RefreshMode and RefreshCondition, checked with the game's ZConditionMgr): "b|…" always and "y|…" conditions holding give 1, "n|…" conditions failing -1, "t|…"
+    /// made only when set off (or not told) 0. Null for "hidden", "none" or anything not read.
+    /// </summary>
+    internal static IReadOnlyDictionary<int, int>? ParseAvail(string? text)
+    {
+        if (string.IsNullOrEmpty(text) || !text.StartsWith("avail|", StringComparison.Ordinal)) return null;
+        var avail = new Dictionary<int, int>();
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.Trim('\r');
+            if (line.Length < 2 || line[1] != '|') continue;
+            var value = line[0] switch { 'b' or 'y' => 1, 'n' => -1, 't' => 0, _ => (int?)null };
+            if (value is not { } v) continue;
+            foreach (var uid in CollectLook.Ids(line[2..])) avail[uid] = v;
+        }
+
+        return avail;
+    }
+
+    internal static bool SameAvail(IReadOnlyDictionary<int, int>? a, IReadOnlyDictionary<int, int>? b) =>
+        a is null || b is null ? a is null && b is null : a.Count == b.Count && a.All(pair => b.TryGetValue(pair.Key, out var v) && v == pair.Value);
+
     /// <summary>
     /// The answer of the agent's "collect.states" ("p|uuid|uid|type|state|time" lines): the uids of the collectables (type 16) the character's personal states have in a state
     /// other than 0 (measured: 1 with the time of the opening for every chest opened and thing to read picked up). "empty": none; null for "none" or anything not read.
@@ -99,8 +124,14 @@ internal sealed record CollectLook(int Screen, double X, double Y, double Z, IRe
         && Near.SetEquals(last.Near) && States == last.States; // a turn of the camera: the game writes the arrows itself (RowDto.Live), the list stays
 
     /// <summary>The distance (in a straight line, the height counted) to the nearest collectable of <paramref name="map"/> the game sent (double.MaxValue: none).</summary>
-    internal double Nearest(CollectMap map) =>
-        map.Entries.Where(e => Near.Contains(e.Uid)).Select(e => CollectText.Length(e.X - X, e.Y - Y, e.Z - Z)).DefaultIfEmpty(double.MaxValue).Min();
+    internal double Nearest(CollectMap map)
+    {
+        var nearest = double.MaxValue;
+        if (Near.Count == 0) return nearest;
+        foreach (var e in map.Entries)
+            if (Near.Contains(e.Uid)) nearest = Math.Min(nearest, CollectText.Length(e.X - X, e.Y - Y, e.Z - Z));
+        return nearest;
+    }
 
     /// <summary>The answer of "collect.look"; <see cref="Idle"/> for "hidden", "closed", "wait"; null for anything not read.</summary>
     internal static CollectLook? Parse(string? text)
@@ -159,7 +190,7 @@ internal sealed record CollectSnapshot(int Scene, long CharId, double X, double 
     internal static CollectSnapshot Compose(CollectMap map, CollectLook look) =>
         new(map.Scene, map.CharId, look.X, look.Y, look.Z,
             map.Entries.Select(e => new CollectItem(e.Uid, e.Kind, e.ConfigId, e.X, e.Y, e.Z, look.Near.Contains(e.Uid), map.Read.Contains(e.Uid), e.Name, e.Template,
-                map.Opened?.Contains(e.Uid) == true)).ToList(),
+                map.Opened?.Contains(e.Uid) == true, map.Avail is { } avail && avail.TryGetValue(e.Uid, out var a) ? a : 0)).ToList(),
             look.Yaw);
 
     /// <summary>The distance from the player to an item in a straight line, the height counted.</summary>
@@ -173,196 +204,92 @@ internal sealed record CollectSnapshot(int Scene, long CharId, double X, double 
 /// A row of the list: the item, its distance (in a straight line, the height counted), how much higher (+) or lower (-) it is than the player, the arrow of its way as seen along
 /// the camera and whether it was got already (drawn see-through).
 /// </summary>
-internal sealed record CollectRow(CollectItem Item, double Distance, double Rise, string Arrow = "", bool Got = false, bool Inactive = false);
+internal sealed record CollectRow(CollectItem Item, double Distance, double Rise, string Arrow = "", bool Got = false);
 
 /// <summary>
-/// Which chests were opened. The game does not tell it (no record in the character's data): a chest that was opened is not sent any more, while one that was not is sent
-/// within about 65 m (measured). So a chest counts as opened when
-/// <list type="bullet">
-/// <item>its button was pressed here and its entity went away within <see cref="PendingMs"/> (the next look after it went), or</item>
-/// <item>it was there in this visit of the scene and went away while the player is within <see cref="SureRange"/> of it and the area is loaded (opened by hand: the next look), or</item>
-/// <item>it stays missing for <see cref="MissesToOpen"/> looks in a row while the player is within <see cref="SureRange"/> of it (in a straight line), the scene has been there
-/// <see cref="SettleMs"/> already and the game sends other collectables (so the area is loaded).</item>
-/// </list>
-/// A chest counted as opened that shows up again is taken back (a regenerating chest, or a wrong guess). The opened chests are kept per character and scene
-/// (<see cref="Key"/>, saved by the plugin). A thing to read is done when the game's handbook has it (<see cref="CollectItem.Read"/>), it went away after its button, or it was
-/// there in this visit and went away near the player (picked up by hand; not saved: the handbook has it by the next map). What is done stays listed, see-through, at the bottom.
+/// What was got, from the game's own records only (user's choice 2026-12-12: nothing is guessed or kept by the plugin): the server's personal states name every chest
+/// opened and thing to read or event object picked up (<see cref="CollectItem.Opened"/>), the handbook names the things read (<see cref="CollectItem.Read"/>), and an
+/// opening made here counts for <see cref="PendingMs"/> while its state is on the way (when the item is still there after that, the opening did not take and it is to get again).
 /// </summary>
 internal sealed class CollectTracker
 {
-    internal const double SureRange = 40;
-    internal const int MissesToOpen = 3;
-    internal const long SettleMs = 5000;
     internal const long PendingMs = 10_000;
-    internal const double EventRange = 30; // an event object not opened this near the player is shown by the game while its event is on
 
-    private readonly Func<string, string?> _load;
-    private readonly HashSet<int> _opened = [];
-    private readonly Dictionary<int, int> _misses = [];
     private readonly Dictionary<int, long> _pending = [];
-    private readonly HashSet<int> _seen = [];     // there in this visit of the scene
-    private readonly HashSet<int> _vanished = []; // things to read that went near the player
-    private readonly HashSet<int> _eventsShown = [];  // event interactions the game shows an object of (the event is on)
-    private readonly HashSet<int> _eventsMissing = []; // event interactions with an object not opened near the player that the game does not show
-    private readonly HashSet<int> _eventsAllGot = [];  // event interactions of the map whose objects are all opened (nothing left to do there)
-    private long _since;
-
-    internal CollectTracker(Func<string, string?> load) => _load = load;
 
     internal int Scene { get; private set; } = -1;
 
     internal long CharId { get; private set; } = -1;
 
-    /// <summary>The setting the opened chests of a character and scene are saved in.</summary>
-    internal static string Key(long charId, int scene) => "opened." + charId.ToString(CultureInfo.InvariantCulture) + "." + scene.ToString(CultureInfo.InvariantCulture);
+    /// <summary>The settings an earlier version kept ("opened.charId.scene"): removed when the plugin starts.</summary>
+    internal const string OldPrefix = "opened.";
 
-    internal string CurrentKey => Key(CharId, Scene);
-
-    internal IReadOnlyCollection<int> Opened => _opened;
-
-    /// <summary>A chest near the player is missing and being counted (the looks must go on even while the player stands still).</summary>
-    internal bool Judging => _misses.Count > 0;
-
-    /// <summary>The saved text of the opened chests ("12,40,133").</summary>
-    internal string Saved => string.Join(",", _opened.OrderBy(uid => uid).Select(uid => uid.ToString(CultureInfo.InvariantCulture)));
-
-    internal static IEnumerable<int> ReadSaved(string? text) =>
-        (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(bit => int.TryParse(bit, NumberStyles.Integer, CultureInfo.InvariantCulture, out var uid) ? uid : -1).Where(uid => uid >= 0);
-
-    /// <summary>The button of <paramref name="uid"/> was pressed and the game took it.</summary>
+    /// <summary>The button of <paramref name="uid"/> was pressed (or its request taken) and the game took it.</summary>
     internal void Pressed(int uid, long nowMs) => _pending[uid] = nowMs;
 
     internal bool IsPending(int uid, long nowMs) => _pending.TryGetValue(uid, out var at) && nowMs - at < PendingMs;
 
-    /// <summary>
-    /// Takes in a new look; true when the opened chests changed (to be saved). <paramref name="guess"/>: the server's personal states are not known, so a chest missing a few
-    /// looks near the player is taken as opened (with them that guess is not needed: they name every chest opened).
-    /// </summary>
-    internal bool Update(CollectSnapshot look, long nowMs, bool guess = true)
+    /// <summary>Takes in a new look: another map or character forgets the openings made here; old ones go.</summary>
+    internal void Update(CollectSnapshot look, long nowMs)
     {
-        var changed = false;
         if (look.Scene != Scene || look.CharId != CharId)
         {
             Scene = look.Scene;
             CharId = look.CharId;
-            _opened.Clear();
-            foreach (var uid in ReadSaved(_load(CurrentKey))) _opened.Add(uid);
-            _misses.Clear();
             _pending.Clear();
-            _seen.Clear();
-            _vanished.Clear();
-            _eventsShown.Clear();
-            _eventsMissing.Clear();
-            _eventsAllGot.Clear();
-            _since = nowMs;
         }
 
-        foreach (var gone in _pending.Where(pair => nowMs - pair.Value >= PendingMs).Select(pair => pair.Key).ToList()) _pending.Remove(gone);
-        var loaded = nowMs - _since >= SettleMs && look.Items.Any(item => item.Spawned);
-        var settled = nowMs - _since >= SettleMs;
-        foreach (var item in look.Items)
-        {
-            if (item.IsEvent)
-            {
-                if (item.Spawned) _eventsShown.Add(item.Template);
-                else if (settled && !item.Opened && !_seen.Contains(item.Uid) && look.Distance(item) <= EventRange) _eventsMissing.Add(item.Template);
-            }
-
-            if (item.Spawned)
-            {
-                _misses.Remove(item.Uid);
-                _seen.Add(item.Uid);
-                _vanished.Remove(item.Uid);
-                if (item.IsChest && !_pending.ContainsKey(item.Uid) && _opened.Remove(item.Uid)) changed = true; // there again: not opened after all
-                continue;
-            }
-
-            var near = loaded && look.Distance(item) <= SureRange;
-            if (!item.IsChest)
-            {
-                // a thing to read is known by the handbook; one picked up by hand goes from the list as soon as it went
-                if (near && _seen.Remove(item.Uid)) _vanished.Add(item.Uid);
-                continue;
-            }
-
-            if (_opened.Contains(item.Uid)) continue;
-            if (near && _seen.Remove(item.Uid))
-            {
-                _opened.Add(item.Uid); // there in this visit and went near the player: opened (by hand, or by the game)
-                _misses.Remove(item.Uid);
-                _pending.Remove(item.Uid);
-                changed = true;
-                continue;
-            }
-
-            if (_pending.ContainsKey(item.Uid))
-            {
-                _opened.Add(item.Uid); // pressed here and gone
-                _pending.Remove(item.Uid);
-                changed = true;
-                continue;
-            }
-
-            if (!near || !guess)
-            {
-                _misses.Remove(item.Uid);
-                continue;
-            }
-
-            var misses = _misses.GetValueOrDefault(item.Uid) + 1;
-            _misses[item.Uid] = misses;
-            if (misses < MissesToOpen) continue;
-            _opened.Add(item.Uid);
-            _misses.Remove(item.Uid);
-            changed = true;
-        }
-
-        _eventsAllGot.Clear();
-        foreach (var group in look.Items.Where(item => item.IsEvent).GroupBy(item => item.Template))
-            if (group.All(item => Done(item, nowMs))) _eventsAllGot.Add(group.Key);
-        return changed;
+        foreach (var pair in _pending)
+            if (nowMs - pair.Value >= PendingMs) _pending.Remove(pair.Key); // removing while enumerating a Dictionary is allowed since .NET Core 3.0
     }
 
     /// <summary>
-    /// Whether the item was got (listed see-through at the bottom, not opened automatically): opened by the server's states and not shown by the game (one that is shown again
-    /// came back), read, opened, picked up by hand, or opened here a moment ago (a chest stays a few seconds while it fades; when it is still
-    /// there after <see cref="PendingMs"/> the opening did not take, and it is listed again).
+    /// Whether a chest or a thing to read was got (listed see-through at the bottom, not opened automatically): the server's states have it opened (and the game does not show
+    /// it: one shown again came back), the handbook has it read, or it was opened here a moment ago.
     /// </summary>
-    internal bool Done(CollectItem item, long nowMs) =>
-        item.Read || (item.Opened && !item.Spawned) || (item.IsChest ? _opened.Contains(item.Uid) : _vanished.Contains(item.Uid)) || IsPending(item.Uid, nowMs);
+    internal bool Done(CollectItem item, long nowMs) => item.Read || (item.Opened && !item.Spawned) || IsPending(item.Uid, nowMs);
 
     /// <summary>
-    /// Whether an event object belongs to an event that is not on now: in this visit an object of its interaction not opened was within <see cref="EventRange"/> of the player
-    /// while the game did not show it, and the game showed none of that interaction. (Measured in scene 8: 137 별밤의 빛 within 60 m, the nearest 1 m away, none shown by the
-    /// game; the anniversary event is over.) No table says when an event is on: CollectionTable.AppearDisAppearCfg is all zero, VisibleCondition empty.
-    /// An event whose objects on this map are all opened and none shown counts the same: it cannot be told from one that is over, and there is nothing left to do in it.
-    /// This comes before "got": every object of such an event, opened or not, is an event not on.
+    /// Got: a chest or a thing to read by <see cref="Done"/>; an event object only when the server's states name it opened (one the game took away without being picked
+    /// up, moved or over, is not got: it is left out; one just picked up comes back as got when its state arrives, within a second as measured).
     /// </summary>
-    internal bool Inactive(CollectItem item) =>
-        item.IsEvent && !_eventsShown.Contains(item.Template) && (_eventsMissing.Contains(item.Template) || _eventsAllGot.Contains(item.Template));
+    internal bool Got(CollectItem item, long nowMs) => item.IsEvent ? item.Opened : Done(item, nowMs);
 
     /// <summary>
-    /// The items of the kinds asked for: those still to get first, then those got already (unless <paramref name="got"/> is false), then the event objects of an event not on
-    /// (unless <paramref name="inactive"/> is false), each nearest first.
+    /// Whether an item is listed at all (user's choice 2026-12-12): chests and things to read always; an event object when the game would make it now by its own rule
+    /// (<see cref="CollectItem.Avail"/> 1), wherever it is (the game makes it only near the player and takes it away again out of its view: that does not change this),
+    /// or while the game has made it (one whose rule cannot be told, made only when set off), or when it was opened. Not: conditions failing (not on now), or not made and
+    /// not told. The source is right: the "줍기" button of a 별밤의 빛 named entity type 16, uid 506054, which CollectionDict held (scene 8).
     /// </summary>
-    internal IReadOnlyList<CollectRow> Rows(CollectSnapshot look, long nowMs, bool chests, bool books, bool got = true, bool events = true, bool inactive = true) =>
-        look.Items.Where(item => item.IsEvent ? events : item.IsChest ? chests : books)
-            .Select(item => (Item: item, Inactive: Inactive(item)))
-            .Select(pair => new CollectRow(pair.Item, look.Distance(pair.Item), pair.Item.Y - look.Y, look.Arrow(pair.Item), !pair.Inactive && Done(pair.Item, nowMs), pair.Inactive))
-            .Where(row => (got || !row.Got) && (inactive || !row.Inactive))
-            .OrderBy(row => row.Got ? 1 : row.Inactive ? 2 : 0).ThenBy(row => row.Distance).ThenBy(row => row.Item.Uid).ToList();
+    internal static bool Listed(CollectItem item) => !item.IsEvent || item.Spawned || item.Opened || item.Avail > 0;
+
+    /// <summary>The items of the kinds asked for: those still to get first, then those got already (unless <paramref name="got"/> is false), each nearest first.</summary>
+    internal IReadOnlyList<CollectRow> Rows(CollectSnapshot look, long nowMs, bool chests, bool books, bool got = true, bool events = true) =>
+        Places(look.Items.Where(item => item.IsEvent ? events : item.IsChest ? chests : books), nowMs)
+            .Select(item => new CollectRow(item, look.Distance(item), item.Y - look.Y, look.Arrow(item), Got(item, nowMs)))
+            .Where(row => got || !row.Got)
+            .OrderBy(RowOrder.Group).ThenBy(row => row.Distance).ThenBy(row => row.Item.Uid).ToList();
 
     /// <summary>The chests and the things to read still to get (both kinds, whatever is shown).</summary>
     internal (int Chests, int Books) Left(CollectSnapshot look, long nowMs) =>
         (look.Items.Count(item => item.IsChest && !Done(item, nowMs)), look.Items.Count(item => item.Kind == CollectItem.Book && !Done(item, nowMs)));
 
-    /// <summary>The event objects still to get of events that are on; -1 when the map has none.</summary>
+    /// <summary>The places of event objects with one to get now; -1 when the map has none.</summary>
     internal int EventsLeft(CollectSnapshot look, long nowMs) =>
-        look.Items.Any(item => item.IsEvent) ? look.Items.Count(item => item.IsEvent && !Done(item, nowMs) && !Inactive(item)) : -1;
+        look.Items.Any(item => item.IsEvent) ? Places(look.Items.Where(item => item.IsEvent), nowMs).Count(item => !Got(item, nowMs)) : -1;
+
+    /// <summary>Where an event object stands, to half a meter: the table puts several objects (of other sets) at one place and the game makes one of them.</summary>
+    internal static (long, long, long) PlaceOf(CollectItem item) => ((long)Math.Round(item.X * 2), (long)Math.Round(item.Y * 2), (long)Math.Round(item.Z * 2));
+
+    /// <summary>The items listed (<see cref="Listed"/>) with one event object per place: one to get (made, not opened), else one got (the lowest uid first); chests and things to read as they are.</summary>
+    internal IEnumerable<CollectItem> Places(IEnumerable<CollectItem> items, long nowMs)
+    {
+        var list = items as IReadOnlyCollection<CollectItem> ?? items.ToList();
+        return list.Where(item => !item.IsEvent).Concat(list.Where(item => item.IsEvent && Listed(item)).GroupBy(PlaceOf)
+            .Select(place => place.OrderBy(item => Got(item, nowMs) ? 1 : 0).ThenBy(item => item.Uid).First()));
+    }
 }
 
-/// <summary>How a row reads.</summary>
 /// <summary>
 /// Keeps the order of the list steady while the player walks: the rows stay where they were until one is nearer than a row above it (in its group) by more than
 /// <see cref="Margin"/>, or a row came that was not there; only then the list is put nearest first again. So the window gets a new order only when it really
@@ -375,7 +302,7 @@ internal sealed class RowOrder
     /// <summary>How much nearer a row must be than one above it to move up: 3 m, or a tenth of the distance when that is more.</summary>
     internal static double Margin(double distance) => Math.Max(3, distance * 0.1);
 
-    internal static int Group(CollectRow row) => row.Got ? 1 : row.Inactive ? 2 : 0;
+    internal static int Group(CollectRow row) => row.Got ? 1 : 0;
 
     /// <summary>The order last given (the uids), for tests.</summary>
     internal IReadOnlyList<int> Last => _uids;
@@ -421,6 +348,7 @@ internal sealed class RowOrder
     }
 }
 
+/// <summary>How a row reads.</summary>
 internal static class CollectText
 {
     /// <summary>"월드 일반 보물 상자" → "일반 보물 상자": the word "월드" says nothing in the list.</summary>
@@ -452,13 +380,6 @@ internal static class CollectText
         var bearing = Math.Atan2(dx, dz) * 180 / Math.PI;
         var turn = ((bearing - yaw.Value) % 360 + 360) % 360;
         return Arrows[(int)Math.Floor((turn + 22.5) / 45) % 8];
-    }
-
-    /// <summary>How far apart two directions are in degrees (0 to 180).</summary>
-    internal static double Turn(double a, double b)
-    {
-        var d = Math.Abs(a - b) % 360;
-        return d > 180 ? 360 - d : d;
     }
 
     internal const int NormalColor = 0x9FC9D9;  // mithril: silver with a blue tint
@@ -575,9 +496,24 @@ internal sealed class AutoOpener
     }
 }
 
+/// <summary>When the game's own "would it be made now" is read (<see cref="CollectScripts.Avail"/>): when a map comes, then once a minute (event times pass), sooner after a failure.</summary>
+internal sealed class AvailRead
+{
+    internal const long EveryMs = 60_000;
+    internal const long RetryMs = 15_000;
+
+    private long _nextAt = -1;
+
+    internal void NewMap() => _nextAt = -1;
+
+    internal bool Due(long nowMs) => _nextAt < 0 || nowMs >= _nextAt;
+
+    internal void Done(bool ok, long nowMs) => _nextAt = nowMs + (ok ? EveryMs : RetryMs);
+}
+
 /// <summary>
 /// When the server's personal states are read (the agent's "collect.states"): when a map came and when the mark of the regular look changed. A read that failed (or no states to
-/// read) is not tried again with the same mark at every look but after <see cref="RetryMs"/>; meanwhile the guesses of <see cref="CollectTracker"/> stand in.
+/// read) is not tried again with the same mark at every look but after <see cref="RetryMs"/>.
 /// </summary>
 internal sealed class StatesRead
 {
@@ -619,8 +555,6 @@ internal static class CollectKind
 
     /// <summary>The fireworks chest of an event (이짱 폭죽 보물 상자): CollectionTable.Type 0 opened like a chest (1001), giving an item of this ItemTable.Type.</summary>
     internal const int FireworksItemType = 118;
-
-    internal static bool Listed(int kind, int template, int itemType) => Of(kind, template, itemType) >= 0;
 
     /// <summary>The kind listed (<see cref="CollectItem.Chest"/>, <see cref="CollectItem.Book"/>, <see cref="CollectItem.Event"/>) of a table row, or -1: not listed.</summary>
     internal static int Of(int kind, int template, int itemType)

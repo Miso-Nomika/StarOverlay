@@ -28,6 +28,7 @@ static class GameCommands
         ["collect.open"] = call => Collect.CollectBridge.Open(call.Args),
         ["collect.result"] = call => Collect.CollectBridge.Result(call.Args),
         ["collect.states"] = _ => Collect.CollectBridge.States(),
+        ["collect.avail"] = call => Collect.CollectBridge.Available(call.Args),
     };
 
     internal static void Run(CallDto call, PipeLink link)

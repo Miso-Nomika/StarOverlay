@@ -15,9 +15,10 @@ namespace StarOverlay.CollectFinder;
 /// What is read, so that the game is not kept busy: every <see cref="CalmMs"/> (every <see cref="CloseMs"/> while a collectable the game sent is within <see cref="CloseRange"/>)
 /// the agent's "collect.look", which reads C# values only (where the player stands, the collectables the game sent). The agent reads nothing while the game is loading or the window is not drawn ("숨김", folded); a plugin switched off does not run at all. The map's
 /// tables and the things already read are read with Lua once per map (when the game's main screen came back after a loading screen), the things read again only after a
-/// pick-up. The list is put together here (distances, order) and only when something changed: the player moved a metre or more, the game sent other collectables or buttons, a
-/// press, a setting, the camera turned more than 20 degrees. The automatic opening adds no look of its own: it decides on each look; an opening asks the game's Lua once to send
-/// and once (seldom up to three times) to read the server's answer.
+/// pick-up; the server's states when the map came and when their mark in the look changed; whether the game would make each event object when the map came and once a minute.
+/// The list is put together here (distances, order) and only when something changed: the player moved a metre or more, the game sent other collectables, the states, a press,
+/// a setting (the distances and arrows between follow the player in the game itself). The automatic opening adds no look of its own: it decides on each look while it is on; an
+/// opening asks the game's Lua once to send and once (seldom up to three times) to read the server's answer.
 /// </para>
 /// </summary>
 public sealed class CollectFinderPlugin : IPlugin
@@ -27,7 +28,6 @@ public sealed class CollectFinderPlugin : IPlugin
     private const string BooksKey = "show-books";
     private const string GotKey = "show-got";
     private const string EventsKey = "show-events";
-    private const string InactiveKey = "show-inactive-events";
     private const string RowHeightKey = "row-height";
     internal const string AutoKey = "auto-open";
     private const int DefaultRowHeight = 28, MinRowHeight = 18, MaxRowHeight = 60;
@@ -48,12 +48,17 @@ public sealed class CollectFinderPlugin : IPlugin
     private CollectMap? _map;
     private int _mapScreen = -1;
     private readonly StatesRead _statesRead = new(); // when the server's states are read
+    private readonly AvailRead _availRead = new();   // when the game's own "would it be made now" is read
+    private string _eventUids = ""; // the args of "collect.avail": the event objects of the map, put together once per map
     private CollectLook? _last;
-    private string _shownKinds = "";
+    private Shown _shown;
     private readonly BookRecheck _books = new(); // after a pick-up: the handbook is read at most twice
     private readonly AutoOpener _auto = new();
     private long _pressedUntil;    // after any press the list is put together at each look until then (the item goes)
     private IReadOnlyList<MeterRowView> _rows = [];
+#if DEV_TOOLS
+    private string _eventsMade = "-"; // development log: the event objects the game made, written when they change
+#endif
     private readonly RowOrder _order = new(); // the order of the rows stays while the player walks, until it really changed
     private string _epoch = "";               // the map and the settings the rows stand for: when it changes, the game gets all rows again
     private string _state = "게임 연결 대기";
@@ -67,7 +72,8 @@ public sealed class CollectFinderPlugin : IPlugin
     {
         _settings = context.Settings;
         _game = context.Game;
-        _tracker = new CollectTracker(key => Read(key));
+        _tracker = new CollectTracker();
+        context.Settings.RemoveStartingWith(CollectTracker.OldPrefix); // the plugin's own guesses of the opened chests of an earlier version: only the game's records count now
         context.Ui.SetDefaultSize(0.1786458, 0.2240741);
         context.Controls.UseFrameButton(0, "⚙️", opensSettings: true);
         context.Controls.AddGroup("group-list", "목록");
@@ -78,8 +84,6 @@ public sealed class CollectFinderPlugin : IPlugin
         context.Controls.AddToggle(GotKey, "획득한 것 보기", true);
         context.Controls.AddToggle(EventsKey, "이벤트 보기", true);
         context.Controls.Hint(EventsKey, "이벤트 오브젝트를 목록에 보여 줍니다");
-        context.Controls.AddToggle(InactiveKey, "진행 중이 아닌 이벤트 보기", InactiveDefault);
-        context.Controls.Hint(InactiveKey, "진행 중이 아닌 이벤트도 흐리게 보여 줍니다");
         context.Controls.Hint(GotKey, "이미 얻은 것도 흐리게 보여 줍니다");
         context.Controls.AddText(RowHeightKey, "줄 높이", DefaultRowHeight.ToString(CultureInfo.InvariantCulture), MinRowHeight, MaxRowHeight);
         context.Controls.Hint(RowHeightKey, "목록 한 줄의 높이입니다");
@@ -104,19 +108,12 @@ public sealed class CollectFinderPlugin : IPlugin
         lock (_gate) return _settings?.Get(key);
     }
 
-    private void Save(string key, string value)
-    {
-        lock (_gate) _settings?.Set(key, value);
-    }
-
     private bool On(string key) => Read(key) != "false";
 
-    // off by default: a setting never saved reads as off; a saved value (on or off) is kept
-    internal const bool InactiveDefault = false;
+    /// <summary>Which kinds the settings show (read once per look).</summary>
+    private readonly record struct Shown(bool Chests, bool Books, bool Got, bool Events);
 
-    private bool ShowInactive() => IsOn(Read(InactiveKey), InactiveDefault);
-
-    internal static bool IsOn(string? saved, bool fallback) => saved is null or "" ? fallback : saved != "false";
+    private Shown ReadShown() => new(On(ChestsKey), On(BooksKey), On(GotKey), On(EventsKey));
 
     private int RowHeight() =>
         int.TryParse(Read(RowHeightKey), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? Math.Clamp(value, MinRowHeight, MaxRowHeight) : DefaultRowHeight;
@@ -173,10 +170,12 @@ public sealed class CollectFinderPlugin : IPlugin
 
             _map = map;
             _mapScreen = look.Screen;
+            _eventUids = string.Join(",", map.Entries.Where(e => e.Kind == CollectItem.Event).Select(e => e.Uid.ToString(CultureInfo.InvariantCulture)));
             _order.Reset();
             changed = true;
             CollectDiag.Write($"map {map.Scene} char {map.CharId}: {map.Entries.Count} items, {map.Read.Count} read (look {look.Ms:0.000} ms)");
             _statesRead.NewMap(); // the states are read for the new map
+            _availRead.NewMap();
         }
 
         if (_statesRead.Due(look.States, _clock.ElapsedMilliseconds))
@@ -192,7 +191,22 @@ public sealed class CollectFinderPlugin : IPlugin
             _statesRead.Done(look.States, opened is not null, _clock.ElapsedMilliseconds);
             if (!SameSet(opened, _map.Opened)) changed = true;
             _map = _map with { Opened = opened };
-            CollectDiag.Write($"states {look.States}: {(opened is null ? "not known" : opened.Count + " opened (" + string.Join(",", opened.Where(uid => _map.Entries.Any(e => e.Uid == uid)).OrderBy(uid => uid)) + ")")}");
+            CollectDiag.Write($"states {look.States}: {(opened is null ? "not known" : opened.Count + " opened")}");
+        }
+
+        if (_eventUids.Length > 0 && _availRead.Due(_clock.ElapsedMilliseconds))
+        {
+            // which event objects the game would make now (their times): when the map came, then once a minute; C# in the game, nothing changed there; not on a map without them
+            var availAnswer = await game.Run(CollectScripts.Avail, _eventUids);
+            var avail = availAnswer.Ok ? CollectMap.ParseAvail(availAnswer.Result) : null;
+            _availRead.Done(avail is not null, _clock.ElapsedMilliseconds);
+            if (avail is not null)
+            {
+                if (!CollectMap.SameAvail(avail, _map.Avail)) changed = true;
+                _map = _map with { Avail = avail };
+            }
+
+            CollectDiag.Write($"avail: {(avail is null ? "not read (" + availAnswer.Result + ")" : avail.Count(pair => pair.Value > 0) + " would be made, " + avail.Count(pair => pair.Value < 0) + " not, " + avail.Count(pair => pair.Value == 0) + " set off only or not told" + ErrorOf(availAnswer.Result))}");
         }
 
         var now = _clock.ElapsedMilliseconds;
@@ -210,11 +224,24 @@ public sealed class CollectFinderPlugin : IPlugin
             CollectDiag.Write($"books read after pick-up of {_books.Uid}: {(read is null ? "failed" : read.Contains(_books.Uid) ? "in the handbook" : "not in the handbook yet")} ({read?.Count ?? 0} read), {(_books.Active ? "once more later" : "done")}");
         }
 
-        var kinds = (On(ChestsKey) ? "c" : "") + (On(BooksKey) ? "b" : "") + (On(GotKey) ? "g" : "") + (On(EventsKey) ? "e" : "") + (ShowInactive() ? "i" : "");
-        if (kinds != _shownKinds) changed = true;
+        var shown = ReadShown();
+        if (shown != _shown) changed = true;
         var wait = look.Nearest(_map) <= CloseRange ? CloseMs : CalmMs;
         if (_books.Active) wait = (int)Math.Clamp(_books.NextAt - now, 50, wait); // the second read of the handbook comes on time
+        var rebuild = changed || !look.SameAs(_last) || now < _pressedUntil;
+        if (!rebuild && !auto) return wait; // the player stood still and the game sent the same: the list stays, nothing is put together
         var snapshot = CollectSnapshot.Compose(_map, look);
+#if DEV_TOOLS
+        var made = string.Join(",", snapshot.Items.Where(item => item.IsEvent && item.Spawned).Select(item => $"{item.Uid}({item.ConfigId}{(item.Opened ? " opened" : "")})"));
+        if (made != _eventsMade)
+        {
+            // when one comes or goes: how far it is (the distance the game makes them at) and the nearest not made
+            _eventsMade = made;
+            CollectDiag.Write("events made by the game: " + (made.Length == 0 ? "none" : made)
+                + " | made at " + string.Join(",", snapshot.Items.Where(item => item.IsEvent && item.Spawned).Select(item => $"{item.Uid}:{snapshot.Distance(item):0}m"))
+                + " | made, rule says not " + string.Join(",", snapshot.Items.Where(item => item.IsEvent && item.Spawned && item.Avail <= 0).Select(item => $"{item.Uid}:{item.Avail}")));
+        }
+#endif
         AutoOpen? open;
         lock (_gate) open = _auto.Next(auto, snapshot, tracker, now);
         if (open is not null)
@@ -224,19 +251,22 @@ public sealed class CollectFinderPlugin : IPlugin
             await Open(open, snapshot.Scene);
         }
 
-        if (!changed && look.SameAs(_last) && now >= _pressedUntil && !tracker.Judging) return wait; // the player stood still and the game sent the same: the list stays
+        if (!rebuild) return wait;
 
         lock (_gate)
         {
-            if (tracker.Update(snapshot, now, guess: _map.Opened is null)) Save(tracker.CurrentKey, tracker.Saved);
+            tracker.Update(snapshot, now);
             _last = look;
-            _shownKinds = kinds;
+            _shown = shown;
             _state = "";
-            Build(snapshot, now);
+            Build(snapshot, shown, now);
         }
 
         return wait;
     }
+
+    private static string ErrorOf(string answer) =>
+        answer.Split('\n').FirstOrDefault(line => line.StartsWith("err|", StringComparison.Ordinal)) is { } error ? " (" + error[4..] + ")" : "";
 
     private static bool SameSet(IReadOnlySet<int>? a, IReadOnlySet<int>? b) => a is null || b is null ? a is null && b is null : a.SetEquals(b);
 
@@ -308,19 +338,18 @@ public sealed class CollectFinderPlugin : IPlugin
                 _failureAt = now;
             }
 
-            if (_map is { } map && _last is { } last) Build(CollectSnapshot.Compose(map, last), now); // the opened row goes at once
+            if (_map is { } map && _last is { } last) Build(CollectSnapshot.Compose(map, last), _shown, now); // the opened row goes at once
         }
     }
 
     /// <summary>Puts the rows together (under the lock): the head line, then the items still to get, nearest first.</summary>
-    private void Build(CollectSnapshot snapshot, long now)
+    private void Build(CollectSnapshot snapshot, Shown shown, long now)
     {
         var tracker = _tracker!;
-        var (chestsOn, booksOn, gotOn, eventsOn, inactiveOn) = (On(ChestsKey), On(BooksKey), On(GotKey), On(EventsKey), ShowInactive());
-        var rows = _order.Arrange(tracker.Rows(snapshot, now, chestsOn, booksOn, gotOn, eventsOn, inactiveOn));
-        _epoch = $"{snapshot.Scene}:{_mapScreen}|{chestsOn}{booksOn}{gotOn}{eventsOn}{inactiveOn}";
+        var rows = _order.Arrange(tracker.Rows(snapshot, now, shown.Chests, shown.Books, shown.Got, shown.Events));
+        _epoch = $"{snapshot.Scene}:{_mapScreen}|{shown.Chests}{shown.Books}{shown.Got}{shown.Events}";
         var (chests, books) = tracker.Left(snapshot, now);
-        var events = On(EventsKey) ? tracker.EventsLeft(snapshot, now) : -1;
+        var events = shown.Events ? tracker.EventsLeft(snapshot, now) : -1;
         var note = _state.Length > 0 ? _state : now - _failureAt < FailShowMs ? _failure : "";
         var list = new List<MeterRowView>(rows.Count + 1) { Header($"남은 상자 {chests} / 읽을거리 {books}" + (events >= 0 ? $" / 이벤트 {events}" : ""), note) };
         list.AddRange(rows.Select(Row));
@@ -346,7 +375,7 @@ public sealed class CollectFinderPlugin : IPlugin
     {
         var item = row.Item;
         var distance = CollectText.Distance(row.Distance, row.Rise, row.Arrow);
-        return new MeterRowView("", CollectText.Name(item), -1, distance, 0, false, 0, [], StripeColor: CollectText.Stripe(item), ValueColumn: ValueColumn, FitName: true, Faded: row.Got || row.Inactive, LivePoint: [item.X, item.Y, item.Z], Key: item.Uid.ToString(CultureInfo.InvariantCulture));
+        return new MeterRowView("", CollectText.Name(item), -1, distance, 0, false, 0, [], StripeColor: CollectText.Stripe(item), ValueColumn: ValueColumn, FitName: true, Faded: row.Got, LivePoint: [item.X, item.Y, item.Z], Key: item.Uid.ToString(CultureInfo.InvariantCulture));
     }
 }
 

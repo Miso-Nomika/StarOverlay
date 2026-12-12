@@ -13,8 +13,9 @@ namespace StarOverlay.CollectFinder;
 /// The interaction template is CollectionTable.InteractionTemplate[1][2] (1001, 1006). The button sends World.Interaction {type 1, objectId = uuid, templateId, seatGroupIndex -1};
 /// the server took that request from 4.03 m and refused it from 10 m (ErrInteractionDistance 4952). The automatic opening sends it within 3.8 m (<see cref="AutoOpener"/>).</item>
 /// </list>
-/// The regular look is the game operation "collect.look" (the agent, C# only); the opening "collect.open" and "collect.result" ask the game's Lua only when an item is opened. The Lua below runs only when the map changed
-/// (<see cref="Tables"/>) and after a thing to read was picked up (<see cref="Books"/>); neither is a server request.
+/// The regular look is the game operation "collect.look" (the agent, C# only); "collect.states" and "collect.avail" (C# only) when a map came and when they may have changed;
+/// "collect.open" and "collect.result" ask the game's Lua only when an item is opened. The Lua below runs only when the map changed (<see cref="Tables"/>) and after a thing to
+/// read was picked up (<see cref="Books"/>); neither is a server request.
 /// </summary>
 internal static class CollectScripts
 {
@@ -27,13 +28,16 @@ internal static class CollectScripts
     /// <summary>The agent's game operation that lists the object states the server told (C# values only).</summary>
     internal const string States = "collect.states";
 
+    /// <summary>The agent's game operation that tells which collectables the game would make now (C#, read only): args "uid,uid,…"; see <see cref="CollectMap.ParseAvail"/>.</summary>
+    internal const string Avail = "collect.avail";
+
     /// <summary>The agent's game operation that reads the server's answer to a request sent: args "uid".</summary>
     internal const string Result = "collect.result";
 
     /// <summary>
     /// Once per map: the scene, the character and the collectables of the scene with what is already read: "wait" while there is no player, else head|scene|charId and a line per
     /// collectable of CollectionTable.Type 0 or 2 i|uid|kind|configId|x|y|z|read|template|itemType|name (itemType: ItemTable.Type of the item it gives, -1 unknown; which of them
-    /// are listed is decided by <see cref="CollectKind.Listed"/>). The game keeps what it read (uid and the item of a thing to read) for <see cref="Books"/>.
+    /// are listed is decided by <see cref="CollectKind.Of"/>). The game keeps what it read (uid and the item of a thing to read) for <see cref="Books"/>.
     /// </summary>
     internal const string Tables = @"
 local Z = _G.Z

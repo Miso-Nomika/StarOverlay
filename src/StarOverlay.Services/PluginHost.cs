@@ -697,4 +697,14 @@ public sealed class JsonPluginSettings : IPluginSettings
         _values[key] = value;
         File.WriteAllText(_path, JsonSerializer.Serialize(_values));
     }
+
+    public int RemoveStartingWith(string prefix)
+    {
+        if (string.IsNullOrEmpty(prefix)) return 0;
+        var keys = _values.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+        if (keys.Count == 0) return 0;
+        foreach (var key in keys) _values.Remove(key);
+        if (File.Exists(_path)) File.WriteAllText(_path, JsonSerializer.Serialize(_values));
+        return keys.Count;
+    }
 }

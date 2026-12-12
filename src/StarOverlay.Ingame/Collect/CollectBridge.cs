@@ -51,18 +51,21 @@ static class CollectBridge
         var dict = manager?.CollectionDict;
         if (player == null || dict == null) return (true, "wait");
         var me = ZBattleUtils.GetTargetPos(player.Uuid, 0, false);
-        var near = new List<string>();
+        var text = new StringBuilder()
+            .Append("screen|").Append(Screens.ToString(CultureInfo.InvariantCulture)).Append('\n')
+            .Append("pos|").Append(Num(me.x)).Append('|').Append(Num(me.y)).Append('|').Append(Num(me.z)).Append('\n')
+            .Append("near|");
+        var first = true;
         foreach (var pair in dict)
         {
             var uuid = pair.Key;
             if (((uuid >> 6) & 31) != CollectionType || pair.Value == null || pair.Value.EntityState != EEntityState.ERunning) continue;
-            near.Add((uuid >> 16).ToString(CultureInfo.InvariantCulture));
+            if (!first) text.Append(',');
+            first = false;
+            text.Append((uuid >> 16).ToString(CultureInfo.InvariantCulture));
         }
 
-        var text = new StringBuilder()
-            .Append("screen|").Append(Screens.ToString(CultureInfo.InvariantCulture)).Append('\n')
-            .Append("pos|").Append(Num(me.x)).Append('|').Append(Num(me.y)).Append('|').Append(Num(me.z)).Append('\n')
-            .Append("near|").Append(string.Join(",", near)).Append('\n')
+        text.Append('\n')
             .Append(Yaw())
             .Append(StatesMark())
             .Append("ms|").Append(watch.Elapsed.TotalMilliseconds.ToString("0.000", CultureInfo.InvariantCulture));
@@ -86,12 +89,6 @@ static class CollectBridge
 
     static System.Reflection.PropertyInfo _statesProperty;
 
-    /// <summary>
-    /// "collect.states": what the game keeps of the states the server told for the objects of the scene (ServerStateEntityMgr: personalStateDataDict_, the character's own,
-    /// and serverStateDataDict_, shared). C# values only. One line per object: "p|uuid|uid|type|state|time" (personal) or "s|…" (shared). Measured 2026-12-12 (몽테놀 계곡, and
-    /// again after another map): every chest and thing to read the character opened or picked up stands in the personal states with state 1 and the time (unix seconds) of it
-    /// (chests 133, 138, 129 opened today, 140, 822, a luxury chest 219 opened three weeks before; books 944, 941, 928); the list holds the current map only.
-    /// </summary>
     /// <summary>"states|n|mark" and a line break: the collectables (type 16) of the personal states and a mark of their uids, states and times; empty when there are none to read.</summary>
     static string StatesMark()
     {
@@ -133,26 +130,118 @@ static class CollectBridge
         return _statesProperty?.GetValue(null) as ServerStateEntityMgr;
     }
 
+    /// <summary>
+    /// "collect.states": the collectables (type 16) of what the game keeps of the character's own states the server told for the scene (ServerStateEntityMgr
+    /// personalStateDataDict_). C# values only. One line each: "p|uuid|uid|type|state|time"; "empty" when there are none, "none" without the manager. Measured 2026-12-12
+    /// (몽테놀 계곡, and again after another map): every chest and thing to read the character opened or picked up stands there with state 1 and the time (unix seconds) of it
+    /// (chests 133, 138, 129 opened today, 140, 822, a luxury chest 219 opened three weeks before; books 944, 941, 928); the list holds the current map only.
+    /// </summary>
     internal static (bool Ok, string Result) States()
     {
         var states = StatesManager();
         if (states == null) return (true, "none");
         var text = new StringBuilder();
-        void Add(string kind, ZUtil.Pool.Collections.ZDictionary<long, ServerStateData> dict)
-        {
-            if (dict == null) return;
+        var dict = states.personalStateDataDict_;
+        if (dict != null)
             foreach (var pair in dict)
             {
                 var uuid = pair.Key;
-                text.Append(kind).Append('|').Append(uuid.ToString(CultureInfo.InvariantCulture)).Append('|').Append((uuid >> 16).ToString(CultureInfo.InvariantCulture))
-                    .Append('|').Append(((uuid >> 6) & 31).ToString(CultureInfo.InvariantCulture)).Append('|').Append(pair.Value.ObjState.ToString(CultureInfo.InvariantCulture))
+                if (((uuid >> 6) & 31) != CollectionType) continue;
+                text.Append("p|").Append(uuid.ToString(CultureInfo.InvariantCulture)).Append('|').Append((uuid >> 16).ToString(CultureInfo.InvariantCulture))
+                    .Append('|').Append(CollectionType.ToString(CultureInfo.InvariantCulture)).Append('|').Append(pair.Value.ObjState.ToString(CultureInfo.InvariantCulture))
                     .Append('|').Append(pair.Value.InteractionTime.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            }
+
+        return (true, text.Length == 0 ? "empty" : text.ToString(0, text.Length - 1));
+    }
+
+    static System.Reflection.PropertyInfo _sceneConfigProperty, _conditionProperty, _rowMode, _rowCondition;
+    static System.Reflection.MethodInfo _tryCollectionEntity, _checkConditions;
+
+    static object Singleton(string typeName, ref System.Reflection.PropertyInfo cache)
+    {
+        if (cache == null)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.FlattenHierarchy;
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                var property = assembly.GetType(typeName)?.GetProperty("Instance", flags);
+                if (property == null) continue;
+                cache = property;
+                break;
             }
         }
 
-        Add("p", states.personalStateDataDict_);
-        Add("s", states.serverStateDataDict_);
-        return (true, text.Length == 0 ? "empty" : text.ToString().TrimEnd('\n'));
+        return cache?.GetValue(null);
+    }
+
+    /// <summary>
+    /// "collect.avail": args "uid,uid,…" (collectables of the scene's table). Whether the game would make each of them now, decided the way the game decides it (C# values and
+    /// the game's own read-only check, no Lua, nothing changed): its CollectionEntityTable row (SceneConfigMgr.TryGetCollectionEntity) says how it comes: RefreshMode 0 (EBase)
+    /// always; 2 (ECondition) while its RefreshCondition holds, checked with ZConditionMgr.CheckConditions(conditions, uuid, showTips false), the check
+    /// ZClientEntityMgr.refreshByCondition makes; 1 (ETrigger) or 3 only when something in the game sets it off (not told here). The server's states (opened) are not counted
+    /// here. Measured 2026-12-12, scene 8 (the same rows read with Lua): every 별밤의 빛 (RefreshMode 2, condition 9 TimeInterval, one timer each) whose condition held was
+    /// opened or made, none whose condition failed was made.
+    /// Answer: "avail|n" and the lines "b|uid,…" (always), "y|uid,…" (conditions hold), "n|uid,…" (they do not), "t|uid,…" (only when set off, or not told), "err|first error", "ms|time".
+    /// </summary>
+    internal static (bool Ok, string Result) Available(string args)
+    {
+        if (!_shown) return (true, "hidden");
+        var watch = Stopwatch.StartNew();
+        var scenes = Singleton("SceneConfigMgr", ref _sceneConfigProperty);
+        var conditions = Singleton("Panda.ZGame.ZConditionMgr", ref _conditionProperty) as ZConditionMgr;
+        if (scenes == null || conditions == null) return (true, "none");
+        // through reflection: the table row types live in an assembly the agent is not built against
+        _tryCollectionEntity ??= scenes.GetType().GetMethod("TryGetCollectionEntity");
+        _checkConditions ??= typeof(ZConditionMgr).GetMethod("CheckConditions");
+        if (_tryCollectionEntity == null || _checkConditions == null) return (true, "none");
+        var always = new List<string>();
+        var hold = new List<string>();
+        var fail = new List<string>();
+        var other = new List<string>();
+        string error = null;
+        foreach (var bit in (args ?? "").Split(','))
+        {
+            if (!int.TryParse(bit, NumberStyles.Integer, CultureInfo.InvariantCulture, out var uid)) continue;
+            var text = uid.ToString(CultureInfo.InvariantCulture);
+            try
+            {
+                var call = new object[] { uid, null, false };
+                if (_tryCollectionEntity.Invoke(scenes, call) is not true || call[1] == null)
+                {
+                    other.Add(text);
+                    continue;
+                }
+
+                var row = call[1];
+                _rowMode ??= row.GetType().GetProperty("RefreshMode");
+                _rowCondition ??= row.GetType().GetProperty("RefreshCondition");
+                var mode = Convert.ToInt32(_rowMode?.GetValue(row) ?? -1, CultureInfo.InvariantCulture);
+                if (mode == 0) always.Add(text);
+                else if (mode == 2 && _rowCondition != null)
+                {
+                    var uuid = ((long)uid << 16) | ((long)CollectionType << 6);
+                    var ok = _checkConditions.Invoke(conditions, new object[] { _rowCondition.GetValue(row), uuid, false }) is true;
+                    (ok ? hold : fail).Add(text);
+                }
+                else other.Add(text);
+            }
+            catch (Exception e)
+            {
+                error ??= (e.InnerException ?? e).Message;
+                other.Add(text);
+            }
+        }
+
+        var answer = new StringBuilder()
+            .Append("avail|").Append((always.Count + hold.Count + fail.Count + other.Count).ToString(CultureInfo.InvariantCulture)).Append('\n')
+            .Append("b|").Append(string.Join(",", always)).Append('\n')
+            .Append("y|").Append(string.Join(",", hold)).Append('\n')
+            .Append("n|").Append(string.Join(",", fail)).Append('\n')
+            .Append("t|").Append(string.Join(",", other)).Append('\n');
+        if (error != null) answer.Append("err|").Append(error.Replace('\n', ' ')).Append('\n');
+        answer.Append("ms|").Append(watch.Elapsed.TotalMilliseconds.ToString("0.000", CultureInfo.InvariantCulture));
+        return (true, answer.ToString());
     }
 
     static string Num(float value) => value.ToString("0.00", CultureInfo.InvariantCulture);
