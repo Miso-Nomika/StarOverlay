@@ -19,6 +19,7 @@ public class AgentBehaviour : MonoBehaviour
     List<WindowDto> _pending;
     int _errors;
     float _nextHud;
+    bool _shown;
 
     void Update()
     {
@@ -33,8 +34,10 @@ public class AgentBehaviour : MonoBehaviour
                 // our windows are drawn only while the game shows its main screen (not on the server selection, not while loading)
                 var shown = GameChatUi.MainScreenShown();
                 _ui.SetVisible(shown);
+                _shown = shown;
                 TableDump.Visible = shown;
                 Presets.PresetBridge.Shown(shown);
+                Collect.CollectBridge.Shown(shown);
             }
 
             TableDump.Tick();
@@ -45,6 +48,7 @@ public class AgentBehaviour : MonoBehaviour
             Targeting.TargetAssistBridge.Tick();
             GameImages.Poll();
             _ui.Tick();
+            LiveView.Tick(_ui, _shown);
             GameChatInput.Poll();
             StickerCache.Poll();
             ItemCardMover.Poll();
@@ -57,6 +61,7 @@ public class AgentBehaviour : MonoBehaviour
             {
                 if (message.T == MessageType.Ui && message.Windows != null) _pending = message.Windows; // only the newest matters
                 else if (message.T == MessageType.Chat && message.Chat != null) ChatStore.Apply(message.Chat, Link); // every one, in order (each builds on the one before)
+                else if (message.T == MessageType.Rows && message.Rows != null) RowStore.Apply(message.Rows, Link); // the same: the rows of a list sent by changes
                 else if (message.T == MessageType.Assets && message.Root != null) _ui.AssetsRoot = message.Root;
                 else if (message.T == MessageType.Records) _ui.OnRecords(message.Window, message.Records);
                 else if (message.T == MessageType.Record) _ui.OnRecord(message.Window, message.Record);
@@ -74,6 +79,7 @@ public class AgentBehaviour : MonoBehaviour
             }
 
             ChatStore.Tick(Link);
+            RowStore.Tick(Link);
 
         }
         catch (Exception e)

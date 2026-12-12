@@ -70,9 +70,10 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
 
     /// <summary>
     /// The snapshot of every window. Chat widgets carry their values but no lines: with <paramref name="chats"/> the lines of the chats whose window is
-    /// shown are put there (translated as <see cref="ChatSeen"/> says), for <see cref="ChatFeed"/>; without it they are not read at all.
+    /// shown are put there (translated as <see cref="ChatSeen"/> says), for <see cref="ChatFeed"/>; without it they are not read at all. Lists that send their
+    /// rows by changes (<see cref="IUiRegistry.FeedList"/>) likewise carry no rows: with <paramref name="feeds"/> those of the windows shown are put there, for <see cref="RowFeed"/>.
     /// </summary>
-    public List<WindowDto> Build(List<ChatSource>? chats = null)
+    public List<WindowDto> Build(List<ChatSource>? chats = null, List<RowSource>? feeds = null)
     {
         var host = hooks.Host;
         var windows = new List<WindowDto>();
@@ -109,6 +110,7 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
             foreach (var form in host.Forms.Where(f => f.PluginId == id))
                 if (ToForm(form.Form) is { } dto) window.Widgets.Add(new WidgetDto { Kind = WidgetKind.Form, Id = form.Id, Form = dto });
 
+            var windowFeeds = new List<(WidgetDto Widget, PluginMeter Meter)>();
             foreach (var meter in host.Meters.Where(m => m.PluginId == id))
             {
                 var widget = new WidgetDto
@@ -125,7 +127,13 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
                     widget.Elapsed = FormatElapsed(LiveCombat.Started);
                 }
 
-                foreach (var row in Safe(meter.Rows)) widget.Rows.Add(ToRow(row));
+                if (meter.Feed != null && !meter.Combat)
+                {
+                    widget.RowFeed = true; // its rows go as "rows" messages: a change in them does not send the snapshot, a change elsewhere does not send them
+                    windowFeeds.Add((widget, meter));
+                }
+                else
+                    foreach (var row in Safe(meter.Rows)) widget.Rows.Add(ToRow(row));
                 window.Widgets.Add(widget);
             }
 
@@ -223,12 +231,35 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
             window.Bare = window.Layout.HeaderHidden && window.Widgets.Any(w => w.Kind == WidgetKind.Icons) && window.Widgets.All(w => w.Kind is WidgetKind.Icons or WidgetKind.Editor);
             if (window.Layout.WindowHidden) continue; // "숨김": the plugin works, its window is not sent, so nothing is drawn
             windows.Add(window);
+            if (feeds is not null)
+                foreach (var (widget, meter) in windowFeeds)
+                    feeds.Add(new RowSource(id, widget.Id, Safe(meter.Feed!), FeedRows(Safe(meter.Rows))));
             if (chats is null) continue;
             foreach (var (widget, lines) in windowChats)
                 chats.Add(new ChatSource(id, widget.Id, ChatMeta(widget), ChatLines(id, Safe(lines), widget.WorldChannel)));
         }
 
         return windows;
+    }
+
+    /// <summary>The rows of a list sent by changes: a row without a key of its own (none, or one an earlier row has) is keyed by its place.</summary>
+    static List<RowDto> FeedRows(IReadOnlyList<MeterRowView> rows)
+    {
+        var list = new List<RowDto>(rows.Count);
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = ToRow(rows[i]);
+            if (row.Key.Length == 0 || row.Key[0] == '#' || !keys.Add(row.Key))
+            {
+                row.Key = "#" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                keys.Add(row.Key);
+            }
+
+            list.Add(row);
+        }
+
+        return list;
     }
 
     /// <summary>The values of a chat widget other than its lines: when one of them changes, the agent gets all lines again.</summary>
@@ -267,7 +298,7 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
     public static string DisplayName(string pluginId, string? name) =>
         string.IsNullOrWhiteSpace(name) ? pluginId : name.Replace("<", "<​", StringComparison.Ordinal);
 
-    const double RootDefaultWidth = 0.1801042, RootDefaultHeight = 0.1304444;
+    const double RootDefaultWidth = 0.17854167, RootDefaultHeight = 0.16470370;
 
     WindowDto Root(int index)
     {
@@ -305,9 +336,10 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
 
     static RowDto ToRow(MeterRowView row) => new()
     {
+        Key = row.Key ?? "",
         Rank = row.Rank,
         Name = row.Name,
-        Value = row.Value,
+        Value = row.LivePoint is { Length: 3 } ? "" : row.Value, // the game writes it from where the player stands: a value that changes with every step is not sent
         Bar = Math.Clamp(row.Bar, 0, 100) / 100.0, // the plugin gives a percent of the top row; the window draws a 0..1 fill
         Dead = row.Dead,
         BarColor = row.BarColor,
@@ -321,6 +353,10 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         StripeColor = row.StripeColor,
         Gap = Math.Clamp(row.Gap, -1, 8),
         RichName = row.RichName,
+        ValueColumn = row.ValueColumn ?? "",
+        FitName = row.FitName,
+        Faded = row.Faded,
+        Live = row.LivePoint is { Length: 3 } live ? [Math.Round(live[0], 2), Math.Round(live[1], 2), Math.Round(live[2], 2)] : null,
         Cuisine = row.Cuisine,
         Syrup = row.Syrup,
         CuisineEffect = row.CuisineEffect ?? "",

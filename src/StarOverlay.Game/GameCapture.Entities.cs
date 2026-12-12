@@ -35,6 +35,7 @@ public sealed partial class GameCapture
                     foreach (var entity in message.Appear)
                     {
                         if (entity.Uuid == 0) continue;
+                        TraceCollectAppear(entity); // development builds: the collectables the server sends (scene-diag.txt)
                         if (IsPlayer(entity.Uuid))
                         {
                             if (!TrackPlayer(entity.Uuid)) continue;
@@ -52,6 +53,7 @@ public sealed partial class GameCapture
                 {
                     foreach (var gone in message.Disappear)
                     {
+                        TraceCollectGone(gone);
                         if (gone.Type == EDisappearType.EdisappearDead && IsMonster(gone.Uuid))
                             NoteMonsterDead(gone.Uuid, fromHit: false);
                     }

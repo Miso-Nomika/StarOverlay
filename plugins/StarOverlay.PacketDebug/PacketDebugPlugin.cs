@@ -10,10 +10,11 @@ public sealed class PacketDebugPlugin : IPlugin
 {
     private const int Lines = 14;
 
-    public PluginInfo Info { get; } = new("packet.debug", "패킷 보기 <dev>", "0.4.14");
+    public PluginInfo Info { get; } = new("packet.debug", "패킷 보기 <dev>", "0.4.15");
 
     public void Load(IPluginContext context)
     {
+        context.Ui.SetDefaultSize(0.2221875, 0.3431481);
         context.Ui.AddLabel("packet.debug.list", "패킷 보기", () => PacketDebug.Summary(Lines));
         PacketDebug.SetActive(true);
     }

@@ -11,7 +11,7 @@ public sealed record PluginStepper(string PluginId, string Id, string Label, Fun
 /// <summary>A form inside the window of a plugin (<see cref="FormView"/>); <paramref name="Pressed"/> gets (box key, typed number) or ("action", "").</summary>
 public sealed record PluginForm(string PluginId, string Id, Func<FormView> Form, Action<string, string> Pressed);
 
-public sealed record PluginMeter(string PluginId, string Id, Func<IReadOnlyList<MeterRowView>> Rows, Func<int>? RowHeight = null, string? Empty = null, bool Combat = true, Func<int>? TextSize = null);
+public sealed record PluginMeter(string PluginId, string Id, Func<IReadOnlyList<MeterRowView>> Rows, Func<int>? RowHeight = null, string? Empty = null, bool Combat = true, Func<int>? TextSize = null, Action<string>? Press = null, Func<string>? Feed = null);
 
 public sealed record PluginChat(string PluginId, string Id, Func<IReadOnlyList<ChatLineView>> Lines, string Empty, Func<int>? TextSize = null, Func<int>? LineGap = null);
 
@@ -168,6 +168,23 @@ public sealed class PluginHost : IDisposable
         catch (Exception exception)
         {
             _logs.Add($"{pluginId}: form press failed: {exception.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>The player pressed a button at the end of a list row (<see cref="RowAction.Key"/>) of a plugin that listens (<see cref="IUiRegistry.PressList"/>); false when none does or it failed.</summary>
+    public bool PressRow(string pluginId, string key)
+    {
+        var meter = _meters.FirstOrDefault(m => m.PluginId == pluginId && m.Press != null);
+        if (meter == null) return false;
+        try
+        {
+            meter.Press!(key);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            _logs.Add($"{pluginId}: row press failed: {exception.Message}");
             return false;
         }
     }
@@ -561,6 +578,12 @@ public sealed class PluginHost : IDisposable
 
         public void AddList(string id, Func<IReadOnlyList<MeterRowView>> rows, string empty, Func<int>? rowHeight = null) =>
             host.AddMeter(new PluginMeter(pluginId, id, rows, rowHeight, empty, false));
+
+        public void PressList(string id, Action<string> press) =>
+            host._meters = [.. host._meters.Select(meter => meter.PluginId == pluginId && meter.Id == id ? meter with { Press = press } : meter)];
+
+        public void FeedList(string id, Func<string>? epoch = null) =>
+            host._meters = [.. host._meters.Select(meter => meter.PluginId == pluginId && meter.Id == id && !meter.Combat ? meter with { Feed = epoch ?? (() => "") } : meter)];
 
         public void AddChat(string id, Func<IReadOnlyList<ChatLineView>> lines, string empty, Func<int>? textSize = null, Func<int>? lineGap = null) =>
             host.AddChat(new PluginChat(pluginId, id, lines, empty, textSize, lineGap));

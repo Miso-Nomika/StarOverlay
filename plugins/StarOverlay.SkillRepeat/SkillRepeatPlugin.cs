@@ -26,7 +26,7 @@ public sealed class SkillRepeatPlugin : IPlugin
     private volatile bool _stopped;
     private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.14");
+    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.15");
 
     public void Load(IPluginContext context)
     {
@@ -52,6 +52,7 @@ public sealed class SkillRepeatPlugin : IPlugin
             }
         };
         PlayerSpec.Changed += _specChanged;
+        context.Ui.SetDefaultSize(0.1492708, 0.2338889);
         context.Controls.UseFrameButton(0, "⚙️", opensSettings: true);
         context.Controls.AddGroup("group-spec", "자동 프리셋");
         context.Controls.AddButton("spec-now", "현재 프리셋", () => { }); // read-only: the button only shows the spec the skills and rules are kept for

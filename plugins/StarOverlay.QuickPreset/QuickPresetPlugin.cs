@@ -13,11 +13,11 @@ public sealed class QuickPresetPlugin : IPlugin
     private const string Mind = "mind";
     private const string Char = "char";
 
-    public PluginInfo Info { get; } = new("quick.preset", "빠른 프리셋", "0.4.14");
+    public PluginInfo Info { get; } = new("quick.preset", "빠른 프리셋", "0.4.15");
 
     public void Load(IPluginContext context)
     {
-        context.Ui.SetDefaultSize(0.1643750, 0.1631481); // two columns of up to eight rows
+        context.Ui.SetDefaultSize(0.1263542, 0.1511111); // two columns of up to eight rows
         context.Controls.UseFrameButton(0, "\U0001F504", press: QuickPreset.RequestRefresh); // read the presets of the game again
         context.Controls.UseFrameButton(1, "\u2699\uFE0F", opensSettings: true);
         context.Controls.AddGroup("group-look", "표시");

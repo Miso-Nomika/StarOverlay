@@ -90,7 +90,12 @@ public sealed record MeterRowView(
     int FillOpacity = 0, // how solid the bar is in percent (0: the usual 55)
     int StripeColor = 0, // a thin stripe of this colour at the left edge of the row (0: none)
     int Gap = -1,       // the space under the row in pixels (-1: the usual 2)
-    bool RichName = false); // the name may carry text tags (the plugin has made them safe)
+    bool RichName = false,  // the name may carry text tags (the plugin has made them safe)
+    string ValueColumn = "",  // not empty: the value stands in a column as wide as this text (measured with the row's letters), its letters from the column's left edge, never cut (the name gives way)
+    bool FitName = false,     // the name is never cut with "...": its letters get smaller (down to about two thirds) and it may take two lines
+    bool Faded = false,       // the whole row (texts, bar, stripe, icons) is drawn see-through (about 40%)
+    double[]? LivePoint = null, // not null: a place (x, y, z); the game writes the value again several times a second as "23m ↗ ▲12" from where the player stands and the camera looks (the value itself is then not sent)
+    string Key = "");           // a list sent by changes (IUiRegistry.FeedList): who the row stands for, the same for the same thing and different for every row
 
 /// <summary>A button at the end of a list row: pressing it asks the service to run <paramref name="Key"/> ("accept:&lt;id&gt;" and the like). <paramref name="Icon"/> ("check" or "cross") is drawn on the button instead of the text <paramref name="Label"/>.</summary>
 public sealed record RowAction(string Label, string Key, int Color, string Icon = "");
@@ -319,6 +324,23 @@ public interface IUiRegistry
     void AddMeter(string id, Func<IReadOnlyList<MeterRowView>> rows, Func<int>? rowHeight = null, Func<int>? textSize = null);
 
     void AddList(string id, Func<IReadOnlyList<MeterRowView>> rows, string empty, Func<int>? rowHeight = null);
+
+    /// <summary>
+    /// The buttons at the end of the rows of a list added before (<see cref="MeterRowView.Actions"/>): a press calls <paramref name="press"/> with the button's <see cref="RowAction.Key"/>.
+    /// Keys starting with "accept:" or "reject:" are the party window's own. Hosts that do not pass presses on ignore it.
+    /// </summary>
+    void PressList(string id, Action<string> press)
+    {
+    }
+
+    /// <summary>
+    /// The rows of a list added before go to the game apart from the window: all once, then only the rows that changed, went or came and the order when it changed
+    /// (for a long list that changes little). Every row needs its own <see cref="MeterRowView.Key"/>. When the text of <paramref name="epoch"/> changes (another map,
+    /// other settings) all rows go again. Off unless asked for; hosts that do not send lists this way ignore it.
+    /// </summary>
+    void FeedList(string id, Func<string>? epoch = null)
+    {
+    }
 
     void AddChat(string id, Func<IReadOnlyList<ChatLineView>> lines, string empty, Func<int>? textSize = null, Func<int>? lineGap = null);
 

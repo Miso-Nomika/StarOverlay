@@ -8,7 +8,7 @@ public sealed class DpsMeterPlugin : IPlugin
 {
     private readonly MeterSession _session = new();
 
-    public PluginInfo Info { get; } = new("dps.meter", "미터기", "0.4.14");
+    public PluginInfo Info { get; } = new("dps.meter", "미터기", "0.4.15");
 
     public void Load(IPluginContext context)
     {
@@ -30,6 +30,7 @@ public sealed class DpsMeterPlugin : IPlugin
         context.Controls.AddToggle("record-extra", "극한공간 하드, 마스터 1, 마스터 6, 길드 사냥 기록 추가", true, LiveCombat.SetRecordExtra);
         LiveCombat.SetVaultFifthOnly(context.Settings.Get("record-vault-fifth") == "true"); // off until the player asks for it
         context.Controls.AddToggle("record-vault-fifth", "시디문 5층 단위로만 기록", false, LiveCombat.SetVaultFifthOnly);
+        context.Ui.SetDefaultSize(0.3168750, 0.1796296);
         context.Ui.AddMeter("dps.meter.rows", () => _session.Rows(context), () => _session.RowHeight(context), () => _session.TextSize(context));
         context.Ui.AddEncounterLog("dps.meter.fights", _session.Records, _session.Folder, _session.DeleteRecord, _session.Heads, _session.Load);
     }

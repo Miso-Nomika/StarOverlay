@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>StarOverlay.CollectFinder</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(DevTools)' == 'true'">
+    <!-- a development build (build/release.ps1 -Dev): the diagnostics (CollectDiag, collect-diag.txt) are compiled only with DEV_TOOLS; a release build has none -->
+    <DefineConstants>$(DefineConstants);DEV_TOOLS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StarOverlay.Framework.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\StarOverlay.Framework\StarOverlay.Framework.csproj" />
+  </ItemGroup>
+
+</Project>

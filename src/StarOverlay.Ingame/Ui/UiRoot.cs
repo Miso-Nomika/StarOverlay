@@ -344,6 +344,20 @@ internal sealed class UiRoot
 
     int _imagesSeen;
 
+    /// <summary>The values that follow the player are written again in every window (a few times a second, from <see cref="LiveView"/>).</summary>
+    public void RefreshLive()
+    {
+        foreach (var window in _windows.Values) window.RefreshLive();
+    }
+
+    /// <summary>Whether a row shown now follows the player (else the player is not even read).</summary>
+    public bool AnyLive()
+    {
+        foreach (var window in _windows.Values)
+            if (window.AnyLive()) return true;
+        return false;
+    }
+
     public void Tick()
     {
         if (_imagesSeen != GameImages.Version)
@@ -399,6 +413,9 @@ internal sealed class UiRoot
         if (selected != null && Canvas != null && (selected.transform.IsChildOf(Canvas.transform) || (ChatCanvas != null && selected.transform.IsChildOf(ChatCanvas.transform)) || (WindowsCanvas != null && selected.transform.IsChildOf(WindowsCanvas.transform)) || (SettingsCanvas != null && selected.transform.IsChildOf(SettingsCanvas.transform))))
             system.SetSelectedGameObject(null);
     }
+
+    /// <summary>Whether the window of a plugin is drawn now: in the last snapshot (a window switched to "숨김" is not sent) and not folded.</summary>
+    public bool WindowShown(string id) => _last != null && _last.Exists(w => w.Id == id && !(w.Layout?.Collapsed ?? false));
 
     /// <summary>Applies a full snapshot: creates, updates and removes windows. One window failing three times is turned off.</summary>
     public void Apply(List<WindowDto> windows)

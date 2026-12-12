@@ -56,7 +56,7 @@ public sealed class TradeAutoPlugin : IPlugin
     private int _chatSeen;
     private DateTime _chatSince = DateTime.Now;
 
-    public PluginInfo Info { get; } = new("trade.auto", "거래소 <dev>", "0.4.14");
+    public PluginInfo Info { get; } = new("trade.auto", "거래소 <dev>", "0.4.15");
 
     public void Load(IPluginContext context)
     {
@@ -76,7 +76,7 @@ public sealed class TradeAutoPlugin : IPlugin
         _want = context.Settings.Get(EnabledKey) == "true";
         _tab = context.Settings.Get(TabKey) == "1" ? 1 : 0;
 
-        context.Ui.SetDefaultSize(0.18, 0.3);
+        context.Ui.SetDefaultSize(0.1845833, 0.1961111);
         context.Ui.AddForm(FormId, () => _tab == 1 ? Favorites(watch) : Sale(auto), (name, value) => Pressed(name, value));
         context.Controls.UseFrameButton(0, "⚙️", opensSettings: true);
         // the settings window: only the pauses and the look of the favourites (switching and the numbers stay in the window)

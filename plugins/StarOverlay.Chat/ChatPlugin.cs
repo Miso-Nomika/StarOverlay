@@ -4,7 +4,7 @@ namespace StarOverlay.Chat;
 
 public sealed class ChatPlugin : IPlugin
 {
-    public PluginInfo Info { get; } = new("chat", "채팅", "0.4.14");
+    public PluginInfo Info { get; } = new("chat", "채팅", "0.4.15");
 
     public void Load(IPluginContext context)
     {
@@ -59,6 +59,7 @@ public sealed class ChatPlugin : IPlugin
         context.Controls.Hint("show-ime", "일본어 채팅 아래에 로마자 읽기를 표시합니다");
         context.Controls.Hint("translate-prompt", "번역 모델에 전달하는 지시문입니다");
         context.Ui.AddChat("chat.lines", () => Lines(context), "채팅 없음", () => TextSize(context), () => LineGap(context));
+        context.Ui.SetDefaultSize(0.2917708, 0.2964815); // the size of the final default layout
     }
 
     private static IReadOnlyList<ChatLineView> Lines(IPluginContext context) =>

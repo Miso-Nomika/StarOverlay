@@ -24,6 +24,10 @@ static class GameCommands
         ["trade.start"] = call => Trade.TradeBridge.Start(call.Args),
         ["trade.poll"] = call => Trade.TradeBridge.Poll(call.Args),
         ["map.open-position"] = call => OpenPosition(call.Args),
+        ["collect.look"] = _ => Collect.CollectBridge.Look(),
+        ["collect.open"] = call => Collect.CollectBridge.Open(call.Args),
+        ["collect.result"] = call => Collect.CollectBridge.Result(call.Args),
+        ["collect.states"] = _ => Collect.CollectBridge.States(),
     };
 
     internal static void Run(CallDto call, PipeLink link)

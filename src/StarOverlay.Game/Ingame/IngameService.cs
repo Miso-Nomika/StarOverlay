@@ -23,6 +23,7 @@ public sealed class IngameService : IDisposable
     readonly LayoutStore _layouts;
     readonly UiSnapshotBuilder _builder;
     readonly ChatFeed _chat = new();
+    readonly RowFeed _feeds = new();
     readonly object _write = new();
     readonly object _state = new();
     readonly CancellationTokenSource _stop = new();
@@ -100,6 +101,9 @@ public sealed class IngameService : IDisposable
 
     /// <summary>Chat messages sent (full ones and changes).</summary>
     public int ChatMessagesSent { get; private set; }
+
+    /// <summary>Row messages of the lists sent by changes (full ones and changes).</summary>
+    public int RowMessagesSent { get; private set; }
 
     /// <summary>The next snapshot goes out even when it looks the same (tests: a command that changes nothing on the screen leaves it off).</summary>
     public bool Dirty => _dirty;
@@ -220,6 +224,7 @@ public sealed class IngameService : IDisposable
 #endif
         lock (_state) _lastWindows = ""; // the new client gets everything again
         _chat.Reset(); // the chat lines too, whole
+        _feeds.Reset(); // and the rows of the lists sent by changes
         _connected = true;
         _dirty = true;
 
@@ -249,6 +254,7 @@ public sealed class IngameService : IDisposable
         _connected = false;
         ChatSeen.Clear(); // the game's windows are gone: nothing is on the screen until a window reports again
         _chat.Reset();
+        _feeds.Reset();
         lock (_write)
         {
             try
@@ -303,7 +309,8 @@ public sealed class IngameService : IDisposable
     public bool PushSnapshot()
     {
         var chats = new List<ChatSource>();
-        var windows = _builder.Build(chats);
+        var feeds = new List<RowSource>();
+        var windows = _builder.Build(chats, feeds);
         var json = ProtocolJson.WriteWindows(windows);
         var sent = false;
         lock (_state)
@@ -327,6 +334,12 @@ public sealed class IngameService : IDisposable
         {
             Send(new Envelope { T = MessageType.Chat, V = Protocol.Version, Chat = chat });
             ChatMessagesSent++;
+        }
+
+        foreach (var rows in _feeds.Changes(feeds))
+        {
+            Send(new Envelope { T = MessageType.Rows, V = Protocol.Version, Rows = rows });
+            RowMessagesSent++;
         }
 
         return sent;
@@ -423,6 +436,9 @@ public sealed class IngameService : IDisposable
                 break;
             case MessageType.Cmd when message.Cmd is { Action: CommandAction.ChatResync } resync:
                 _chat.RequestFull(resync.Window, resync.Key ?? ""); // only the chat goes again, not the snapshot
+                break;
+            case MessageType.Cmd when message.Cmd is { Action: CommandAction.RowsResync } resync:
+                _feeds.RequestFull(resync.Window, resync.Key ?? ""); // only the rows of that list go again, not the snapshot
                 break;
             case MessageType.Cmd when message.Cmd is not null:
                 Apply(message.Cmd);
@@ -542,6 +558,9 @@ public sealed class IngameService : IDisposable
                 break;
             case CommandAction.Press when cmd.Key.StartsWith("row:reject:", StringComparison.Ordinal):
                 LiveParty.RequestDeal(cmd.Key["row:reject:".Length..], false);
+                break;
+            case CommandAction.Press when cmd.Key.StartsWith("row:", StringComparison.Ordinal) && cmd.Key.Length > "row:".Length:
+                _hooks.Host.PressRow(cmd.Window, cmd.Key["row:".Length..]); // a button of a list row of a plugin that listens (IUiRegistry.PressList)
                 break;
             case CommandAction.Press when cmd.Key.StartsWith("icon-remove:", StringComparison.Ordinal):
                 _hooks.Host.RemoveIcon(cmd.Window, cmd.Key["icon-remove:".Length..]);

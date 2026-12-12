@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Text.Json.Serialization;
+
 namespace StarOverlay.Ingame.Protocol;
 
 /// <summary>
@@ -54,6 +57,13 @@ public static class MessageType
     /// <see cref="CommandAction.ChatResync"/> when a change does not fit what it keeps.
     /// </summary>
     public const string Chat = "chat";
+
+    /// <summary>
+    /// Service to agent: the rows of one list widget that sends its rows apart from the <see cref="Ui"/> snapshot (<see cref="WidgetDto.RowFeed"/>; <see cref="RowsDto"/>).
+    /// A full one replaces what the agent keeps; the ones after it only carry what changed. The agent asks for a full one again with
+    /// <see cref="CommandAction.RowsResync"/> when a change does not fit what it keeps.
+    /// </summary>
+    public const string Rows = "rows";
 }
 
 public static class CommandAction
@@ -77,6 +87,7 @@ public static class CommandAction
     public const string Channels = "channels";          // chat window: value = bit mask of the shown channels
     public const string ChatSeen = "chat-seen";         // chat window: value = the line ids of the messages on the screen now, separated by commas (only these are translated)
     public const string ChatResync = "chat-resync";     // agent: window = plugin id, key = chat widget id (empty: every chat of the window): send all lines again (a change did not fit, or the window was made again)
+    public const string RowsResync = "rows-resync";     // agent: window = plugin id, key = list widget id (empty: every such list of the window): send all rows again (a change did not fit, or the window was made again)
     public const string Edit = "edit";                  // editor widget: window = plugin id, key = "<widget id>:<row key>", value = add, delete, up, down, field:<name> or set:<field>=<value>
     public const string Presets = "presets";            // agent: window "quick.preset", value = the presets read from the game, one per line: "kind|id|name|state" (state: current, ready, empty, locked)
     public const string PresetFailed = "preset-failed"; // agent: window "quick.preset", key = "kind:id" that could not be switched to, value = changed (unsaved changes in the game) or failed
@@ -133,6 +144,38 @@ public sealed class Envelope
 
     /// <summary>With <see cref="MessageType.Chat"/>.</summary>
     public ChatDto? Chat { get; set; }
+
+    /// <summary>With <see cref="MessageType.Rows"/>.</summary>
+    public RowsDto? Rows { get; set; }
+}
+
+/// <summary>
+/// The rows of one list widget (<see cref="Window"/> = plugin id, <see cref="Widget"/> = widget id) whose rows are not in the snapshot (<see cref="WidgetDto.RowFeed"/>); every row has its own <see cref="RowDto.Key"/>.
+/// <see cref="Full"/>: <see cref="Rows"/> is every row in its order and replaces what the agent keeps (a new <see cref="Epoch"/> at <see cref="Seq"/> 0).
+/// Otherwise a change on top of the one before it (same epoch, <see cref="Seq"/> one higher): <see cref="Removed"/> go first, then each of <see cref="Rows"/> replaces the row
+/// with its key or, when there is none, goes at the end; then, when <see cref="Order"/> is not empty, the rows are put in that order (every key once). After that the agent must keep
+/// exactly <see cref="Count"/> rows. Anything that does not fit makes it ask for a full one.
+/// </summary>
+public sealed class RowsDto
+{
+    public string Window { get; set; } = "";
+
+    public string Widget { get; set; } = "";
+
+    public int Epoch { get; set; }
+
+    public int Seq { get; set; }
+
+    public bool Full { get; set; }
+
+    public List<RowDto> Rows { get; set; } = [];
+
+    public List<string> Removed { get; set; } = [];
+
+    /// <summary>With a change: the keys of all rows in their new order (empty: the rows kept stay in their order, new ones at the end).</summary>
+    public List<string> Order { get; set; } = [];
+
+    public int Count { get; set; }
 }
 
 /// <summary>
@@ -510,6 +553,10 @@ public sealed class WidgetDto
 
     public List<RowDto> Rows { get; set; } = [];
 
+    /// <summary>List widget: its rows are not in <see cref="Rows"/> but come as <see cref="MessageType.Rows"/> messages (all once, then only what changed).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RowFeed { get; set; }
+
     /// <summary>Not filled for chat widgets in the <see cref="MessageType.Ui"/> snapshot: their lines come as <see cref="MessageType.Chat"/> messages.</summary>
     public List<ChatLineDto> Lines { get; set; } = [];
 
@@ -671,54 +718,131 @@ public sealed class CandidateDto
     public string Detail { get; set; } = "";
 }
 
+/// <summary>
+/// One row of a meter or list. Values left at their default (0, false, empty) are not written, so a plain row stays small on the pipe;
+/// the side that reads it gets the same defaults back.
+/// </summary>
 public sealed class RowDto
 {
+    const JsonIgnoreCondition Zero = JsonIgnoreCondition.WhenWritingDefault;
+
+    /// <summary>Who the row stands for in a list whose rows come apart from the snapshot (<see cref="WidgetDto.RowFeed"/>): the same thing keeps the same key.</summary>
+    [JsonIgnore]
+    public string Key { get; set; } = "";
+
+    [JsonIgnore]
     public string Rank { get; set; } = "";
 
     public string Name { get; set; } = "";
 
+    [JsonIgnore]
     public string Value { get; set; } = "";
 
+    [JsonIgnore(Condition = Zero)]
     public double Bar { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public bool Dead { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public int BarColor { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public int TextColor { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public int IconColor { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public int ProfessionId { get; set; }
 
     /// <summary>The height of this row (0: the height of the list).</summary>
+    [JsonIgnore(Condition = Zero)]
     public int Height { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public int BackColor { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public int BackOpacity { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public int FillOpacity { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public int StripeColor { get; set; }
 
+    [JsonIgnore]
     public int Gap { get; set; } = -1;
 
+    [JsonIgnore(Condition = Zero)]
     public bool RichName { get; set; }
 
+    /// <summary>Not empty: the value stands in a column as wide as this text, from the column's left edge (the values of all rows line up); empty: right-aligned, as wide as itself.</summary>
+    [JsonIgnore]
+    public string ValueColumn { get; set; } = "";
+
+    /// <summary>The name is never cut with "...": smaller letters (down to about two thirds of the size) and up to two lines.</summary>
+    [JsonIgnore(Condition = Zero)]
+    public bool FitName { get; set; }
+
+    /// <summary>The whole row is drawn see-through (about 40%).</summary>
+    [JsonIgnore(Condition = Zero)]
+    public bool Faded { get; set; }
+
+    /// <summary>Not null: a place (x, y, z) the value tells the way to; the game writes the value again from where the player stands (<see cref="LiveDistance"/>).</summary>
+    public List<double>? Live { get; set; }
+
+    [JsonIgnore(Condition = Zero)]
     public bool Cuisine { get; set; }
 
+    [JsonIgnore(Condition = Zero)]
     public bool Syrup { get; set; }
 
     /// <summary>What the cuisine / syrup buff does (shown when the cursor rests on its icon).</summary>
+    [JsonIgnore]
     public string CuisineEffect { get; set; } = "";
 
+    [JsonIgnore]
     public string SyrupEffect { get; set; } = "";
 
+    [JsonIgnore]
     public List<ImagineDto> Imagines { get; set; } = [];
 
     /// <summary>Buttons at the right end of the row; a press sends "row:&lt;key&gt;".</summary>
+    [JsonIgnore]
     public List<RowActionDto> Actions { get; set; } = [];
+
+    // ---- what goes on the pipe for the values above whose default is not the type's own (empty text, empty list, -1): left out while they hold it
+
+    [JsonPropertyName("key"), EditorBrowsable(EditorBrowsableState.Never)]
+    public string? KeyJson { get => Empty(Key); set => Key = value ?? ""; }
+
+    [JsonPropertyName("rank"), EditorBrowsable(EditorBrowsableState.Never)]
+    public string? RankJson { get => Empty(Rank); set => Rank = value ?? ""; }
+
+    [JsonPropertyName("value"), EditorBrowsable(EditorBrowsableState.Never)]
+    public string? ValueJson { get => Empty(Value); set => Value = value ?? ""; }
+
+    [JsonPropertyName("gap"), EditorBrowsable(EditorBrowsableState.Never)]
+    public int? GapJson { get => Gap == -1 ? null : Gap; set => Gap = value ?? -1; }
+
+    [JsonPropertyName("valueColumn"), EditorBrowsable(EditorBrowsableState.Never)]
+    public string? ValueColumnJson { get => Empty(ValueColumn); set => ValueColumn = value ?? ""; }
+
+    [JsonPropertyName("cuisineEffect"), EditorBrowsable(EditorBrowsableState.Never)]
+    public string? CuisineEffectJson { get => Empty(CuisineEffect); set => CuisineEffect = value ?? ""; }
+
+    [JsonPropertyName("syrupEffect"), EditorBrowsable(EditorBrowsableState.Never)]
+    public string? SyrupEffectJson { get => Empty(SyrupEffect); set => SyrupEffect = value ?? ""; }
+
+    [JsonPropertyName("imagines"), EditorBrowsable(EditorBrowsableState.Never)]
+    public List<ImagineDto>? ImaginesJson { get => Imagines.Count == 0 ? null : Imagines; set => Imagines = value ?? []; }
+
+    [JsonPropertyName("actions"), EditorBrowsable(EditorBrowsableState.Never)]
+    public List<RowActionDto>? ActionsJson { get => Actions.Count == 0 ? null : Actions; set => Actions = value ?? []; }
+
+    static string? Empty(string? text) => string.IsNullOrEmpty(text) ? null : text;
 }
 
 public sealed class RowActionDto

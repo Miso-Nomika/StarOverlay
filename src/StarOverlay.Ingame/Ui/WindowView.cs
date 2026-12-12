@@ -141,6 +141,8 @@ internal sealed class WindowView
 
     public void Tick()
     {
+        // a list whose rows come by changes: new rows arrived (the snapshot itself did not change), so the body is drawn again
+        if (_dto != null && _feedDrawn >= 0 && !_dto.Bare && !_dto.Layout.Collapsed && FeedVersion(_dto) != _feedDrawn) FillBody(_dto, _live ?? _dto.Layout);
         _chatPanel?.Tick();
         if (_dto != null && (_dto.Bare || !_dto.Layout.Collapsed)) _strip?.Tick();
         if (_dto != null && !_dto.Layout.Collapsed) _formPanel?.Tick();
@@ -225,9 +227,26 @@ internal sealed class WindowView
     }
 
     string _applied; // the content of the window that was drawn last (not the chat: it has its own check)
+    readonly HashSet<string> _feedsOpened = new(); // the lists of this window whose rows come by changes, already asked for
+    int _feedDrawn = -1; // the rows of those lists drawn last (-1: the window has none)
+
+    /// <summary>Where the lists of the window that get their rows by changes stand (-1: there are none); it grows with every message they take.</summary>
+    int FeedVersion(WindowDto dto)
+    {
+        var version = -1;
+        foreach (var widget in dto.Widgets)
+            if (widget.RowFeed && widget.Kind == WidgetKind.List)
+                version = Math.Max(version, 0) + RowStore.Of(Id, widget.Id).Version;
+        return version;
+    }
 
     public void Apply(WindowDto dto)
     {
+        // a list whose rows come by changes, seen for the first time by this window (made again): all its rows are asked for unless they came a moment ago
+        foreach (var widget in dto.Widgets)
+            if (widget.RowFeed && widget.Kind == WidgetKind.List && _feedsOpened.Add(widget.Id))
+                RowStore.Opened(Id, widget.Id, _root.Link);
+
         // a snapshot that says the same as the one drawn is not drawn again (the service sends all windows whenever one of them changes); the same
         // object again (a picture arrived, a scroll) is always drawn
         if (Id != "chat" && _dto != null && !ReferenceEquals(dto, _dto))
@@ -441,6 +460,7 @@ internal sealed class WindowView
         var bodyHeight = Math.Max(10, height - (layout.HeaderHidden && !layout.Collapsed ? 8 : Header + 6));
         double y = 0;
         _barTotal = _barVisible = 0;
+        _feedDrawn = FeedVersion(dto);
         if (_viewport != null) _viewport.SetActive(false); // switched on again by the list that uses it
         var rowIndex = 0;
         var labelIndex = 0;
@@ -527,9 +547,10 @@ internal sealed class WindowView
                 case WidgetKind.Meter:
                 case WidgetKind.List:
                 {
+                    var rows = widget.RowFeed ? RowStore.Of(Id, widget.Id).Rows : widget.Rows; // rows that come by changes are kept apart from the snapshot
                     var step = widget.RowHeight > 0 ? widget.RowHeight : 26;
                     _rowStep = step;
-                    if (widget.Rows.Count == 0 && widget.Empty.Length > 0)
+                    if (rows.Count == 0 && widget.Empty.Length > 0)
                     {
                         var label = Label(labelIndex++);
                         UiKit.Place(label.gameObject, 0, y, bodyWidth, 22);
@@ -542,10 +563,10 @@ internal sealed class WindowView
                     var footerHeight = widget.Place.Length > 0 ? 18 : 0; // place, channel, coordinates and the fight clock
                     var listHeight = bodyHeight - footerHeight;
                     var size = widget.TextSize > 0 ? widget.TextSize : 15;
-                    int StepOf(int index) => widget.Rows[index].Height > 0 ? widget.Rows[index].Height : step; // a row can be thinner than the rest
+                    int StepOf(int index) => rows[index].Height > 0 ? rows[index].Height : step; // a row can be thinner than the rest
                     var viewHeight = Math.Max(1, listHeight - y); // the list has its own clipped viewport that ends above the footer
                     double content = 0;
-                    for (var i = 0; i < widget.Rows.Count; i++) content += StepOf(i);
+                    for (var i = 0; i < rows.Count; i++) content += StepOf(i);
                     _maxScroll = Math.Max(0, content - viewHeight);
                     _scroll = Math.Clamp(_scroll, 0, _maxScroll);
                     var meterWidth = bodyWidth;
@@ -557,9 +578,9 @@ internal sealed class WindowView
 
                     var meterView = ListViewport(y, bodyWidth, viewHeight);
                     double top = -_scroll;
-                    for (var i = 0; i < widget.Rows.Count; i++)
+                    for (var i = 0; i < rows.Count; i++)
                     {
-                        var data = widget.Rows[i];
+                        var data = rows[i];
                         var rowStep = StepOf(i);
                         var rowTop = top;
                         top += rowStep;
@@ -683,6 +704,19 @@ internal sealed class WindowView
         _barThumb.transform.SetAsLastSibling();
     }
 
+    /// <summary>The rows of this window whose value follows the player are written again (<see cref="LiveView"/>).</summary>
+    public void RefreshLive()
+    {
+        foreach (var row in _rows) row.RefreshLive();
+    }
+
+    public bool AnyLive()
+    {
+        foreach (var row in _rows)
+            if (row.IsLive) return true;
+        return false;
+    }
+
     RowView Row(int index, Transform parent = null)
     {
         while (_rows.Count <= index) _rows.Add(new RowView(_root, _body.transform, Scrolled));
@@ -734,6 +768,19 @@ internal sealed class WindowView
         readonly Image _fill;
         readonly Image _back;
         Image _stripe; // a thin colour stripe at the left edge, made when a row asks for it
+        CanvasGroup _group; // the see-through of the whole row, made when a row asks for it
+        System.Collections.Generic.List<double> _live; // the place the value tells the way to (null: a plain value)
+
+        string LiveText() => StarOverlay.Ingame.Protocol.LiveDistance.Text(_live[0] - LiveView.X, _live[1] - LiveView.Y, _live[2] - LiveView.Z, LiveView.Yaw);
+
+        public bool IsLive => _live != null && _root.activeInHierarchy;
+
+        /// <summary>A row whose value follows the player: written again from where the player stands now (only the letters change; nothing else is laid out).</summary>
+        public void RefreshLive()
+        {
+            if (_live == null || !LiveView.Known || !_root.activeInHierarchy) return;
+            UiKit.SetText(_right, LiveText());
+        }
         readonly TextMeshProUGUI _rank;
         readonly TextMeshProUGUI _left;
         readonly TextMeshProUGUI _right;
@@ -790,6 +837,8 @@ internal sealed class WindowView
             UiKit.Stretch(_back.gameObject);
             _back.color = new Color(1f, 1f, 1f, 0.06f); // the usual look: a row may have asked for another one before
             if (_stripe != null) _stripe.gameObject.SetActive(false);
+            if (_group != null) _group.alpha = 1f; // the usual look: a row may have been faded before
+            _live = null; // a row that follows the player says so again in ShowMeter
             _root.SetActive(true);
         }
 
@@ -840,6 +889,8 @@ internal sealed class WindowView
             HideChoices();
             _press = press;
             var actionsWidth = ShowActions(row.Actions);
+            if (row.Faded && _group == null) _group = _root.AddComponent<CanvasGroup>();
+            if (_group != null) _group.alpha = row.Faded ? 0.4f : 1f;
             var bar = UiKit.Rt(_fill.gameObject);
             bar.anchorMin = Vector2.zero;
             bar.anchorMax = new Vector2((float)Math.Clamp(row.Bar, 0, 1), 1f); // exactly the ratio: 0% damage is an empty bar
@@ -902,8 +953,13 @@ internal sealed class WindowView
 
             _right.fontSize = Math.Max(8, size - 1);
             _right.color = ink;
-            UiKit.SetText(_right, row.Value);
-            var valueWidth = Math.Min(_w * 0.62 - actionsWidth * 0.5, Math.Max(40, VisibleLength(row.Value) * (size - 1) * 0.56 + 8)); // the tags are not drawn: only the letters count
+            _live = row.Live is { Count: 3 } live ? live : null;
+            UiKit.SetText(_right, _live != null && LiveView.Known ? LiveText() : row.Value); // a value that follows the player: written from where the player stands now
+            var column = !string.IsNullOrEmpty(row.ValueColumn);
+            _right.alignment = column ? TextAlignmentOptions.MidlineLeft : TextAlignmentOptions.MidlineRight; // the rows are reused: set every time
+            var valueWidth = column
+                ? Math.Min(_w * 0.7 - actionsWidth, _right.GetPreferredValues(row.ValueColumn, 100000f, 0f).x + 6) // the measured width of the widest value: every row's value starts at the same line and is never cut
+                : Math.Min(_w * 0.62 - actionsWidth * 0.5, Math.Max(40, VisibleLength(row.Value) * (size - 1) * 0.56 + 8)); // the tags are not drawn: only the letters count
             UiKit.Place(_right.gameObject, _w - actionsWidth - valueWidth - 6, 0, valueWidth, _h);
 
             // cuisine and syrup icons sit left of the value
@@ -933,6 +989,12 @@ internal sealed class WindowView
                 _icons[3].gameObject.SetActive(false);
             }
             _left.fontSize = size;
+            // a name that must not be cut: the letters shrink to fit (down to about two thirds) and may wrap to a second line; the rows are reused, so this is set every time
+            _left.enableAutoSizing = row.FitName;
+            _left.fontSizeMax = size;
+            _left.fontSizeMin = row.FitName ? Math.Max(8, (int)Math.Round(size * 0.65)) : size;
+            _left.enableWordWrapping = row.FitName;
+            _left.overflowMode = row.FitName ? TextOverflowModes.Overflow : TextOverflowModes.Ellipsis;
             _left.color = ink;
             UiKit.SetText(_left, row.RichName ? row.Name : Escape(row.Name));
             UiKit.Place(_left.gameObject, x, 0, Math.Max(8, _w - actionsWidth - valueWidth - 10 - meals * (icon + 2) - x), _h);

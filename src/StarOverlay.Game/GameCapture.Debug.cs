@@ -15,6 +15,7 @@ public sealed partial class GameCapture
     {
         cap.RegisterUnhandledHandler(OnClientNotify);
         cap.RegisterUnhandledProxyHandler(OnClientCall);
+        RegisterCollectDiag(cap); // 수집품: what an interaction call carries and what the server answers (scene-diag.txt)
         // what the server says about the stages of a skill (찰나 진단: does the server pick the next stage?)
         cap.RegisterWorldNotifyHandler(WorldNtfId.SyncServerSkillStageEnd, (payload, _) => FlashServer("server: SyncServerSkillStageEnd", WorldNtfCsharp.Types.SyncServerSkillStageEnd.Parser, payload));
         cap.RegisterWorldNotifyHandler(WorldNtfId.SyncServerSkillEnd, (payload, _) => FlashServer("server: SyncServerSkillEnd", WorldNtfCsharp.Types.SyncServerSkillEnd.Parser, payload));

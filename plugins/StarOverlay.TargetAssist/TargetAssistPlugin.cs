@@ -40,7 +40,7 @@ public sealed class TargetAssistPlugin : IPlugin
     private AirSkillModel? _air;
     private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("target.assist", "전투 개선 <dev>", "0.4.14");
+    public PluginInfo Info { get; } = new("target.assist", "전투 개선 <dev>", "0.4.15");
 
     public void Load(IPluginContext context)
     {
@@ -59,6 +59,7 @@ public sealed class TargetAssistPlugin : IPlugin
             }
         };
         PlayerSpec.Changed += _specChanged;
+        context.Ui.SetDefaultSize(0.17375, 0.1385185);
         context.Controls.UseFrameButton(0, "⚙️", opensSettings: true);
         context.Controls.AddGroup("group-spec", "자동 프리셋");
         context.Controls.AddButton("spec-now", "현재 프리셋", () => { }); // read-only: the button only shows the spec the forms are kept for

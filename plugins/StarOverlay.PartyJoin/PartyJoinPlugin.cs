@@ -5,11 +5,11 @@ namespace StarOverlay.PartyJoin;
 
 public sealed class PartyJoinPlugin : IPlugin
 {
-    public PluginInfo Info { get; } = new("party.join", "파티가입", "0.4.14");
+    public PluginInfo Info { get; } = new("party.join", "파티가입", "0.4.15");
 
     public void Load(IPluginContext context)
     {
-        context.Ui.SetDefaultSize(0.2189583, 0.1287037);
+        context.Ui.SetDefaultSize(0.1752083, 0.1092593);
         context.Controls.UseFrameButton(0, "\U0001F5D1\uFE0F", press: LiveParty.Clear);
         context.Controls.UseFrameButton(1, "\u2699\uFE0F", opensSettings: true);
         context.Controls.AddGroup("group-list", "목록");

@@ -19,7 +19,7 @@ public sealed class BuffTrackerPlugin : IPlugin
     SpecPresets? _presets;
     Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("buff.tracker", "버프 트래커", "0.4.14");
+    public PluginInfo Info { get; } = new("buff.tracker", "버프 트래커", "0.4.15");
 
     public void Load(IPluginContext context)
     {

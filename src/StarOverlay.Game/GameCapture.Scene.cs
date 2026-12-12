@@ -23,6 +23,8 @@ public sealed partial class GameCapture
         {
             var info = EnterScene.Parser.ParseFrom(payload).EnterSceneInfo;
             if (info == null) return;
+            TraceSceneAttrs("enter scene " + info.SceneGuid, info.SceneAttrs); // development builds: is there anything about opened chests (scene-diag.txt)
+            TraceSceneAttrs("enter subscene", info.SubsceneAttrs);
             var step = SceneStep.Same;
             var arrived = false;
             lock (_gate)
