@@ -113,9 +113,11 @@ static class StickerCache
         if (!DevLogActive || text == _lastDiag || _diagBlocks >= 1500) return;
         _lastDiag = text;
         _diagBlocks++;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var folder = System.IO.Path.Combine(Plugin.GameRoot, "bpsr", "state");
         System.IO.Directory.CreateDirectory(folder);
         System.IO.File.AppendAllText(System.IO.Path.Combine(folder, "sticker-diag.txt"), $"--- {DateTime.Now:HH:mm:ss.fff}\n{text}");
+        Perf.Add(Perf.Slot.DiagWrite, started);
 #endif
     }
 

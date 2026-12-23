@@ -4,7 +4,7 @@ namespace StarOverlay.Chat;
 
 public sealed class ChatPlugin : IPlugin
 {
-    public PluginInfo Info { get; } = new("chat", "채팅", "0.4.15");
+    public PluginInfo Info { get; } = new("chat", "채팅", "0.4.16");
 
     public void Load(IPluginContext context)
     {
@@ -25,6 +25,7 @@ public sealed class ChatPlugin : IPlugin
         context.Controls.AddToggle("show-ime", "IME 표시", true, ChatGloss.SetIme);
         context.Controls.AddText("text-size", "채팅 크기", "9", 9, 32);
         context.Controls.AddText("line-gap", "줄 간격", "0", 0, 24);
+        context.Controls.AddToggle("always-show", "항상 표시", false); // read by the in-game agent from the snapshot (UiRoot.SetVisible)
         context.Controls.AddGroup("group-translate", "번역");
         context.Controls.AddToggle("show-translation", "번역문 표시", true, ChatGloss.SetTranslation);
         context.Controls.AddText("translate-model", "번역 모델", "");
@@ -57,6 +58,7 @@ public sealed class ChatPlugin : IPlugin
         context.Controls.ShowWhen("translate-model", "show-translation");
         context.Controls.ShowWhen("translate-prompt", "show-translation");
         context.Controls.Hint("show-ime", "일본어 채팅 아래에 로마자 읽기를 표시합니다");
+        context.Controls.Hint("always-show", "로딩·가방 화면에서도 채팅 창을 보여 줍니다");
         context.Controls.Hint("translate-prompt", "번역 모델에 전달하는 지시문입니다");
         context.Ui.AddChat("chat.lines", () => Lines(context), "채팅 없음", () => TextSize(context), () => LineGap(context));
         context.Ui.SetDefaultSize(0.2917708, 0.2964815); // the size of the final default layout

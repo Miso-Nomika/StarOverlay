@@ -68,12 +68,12 @@ public sealed record TradeWatchItem(int ConfigId, string Name, long MinPrice, bo
 /// <item>In the notice time: the game has no pre-order the player uses, an offer can only be bought once its notice time is over and it is on sale. A check lines up every offer at the limit
 /// or less that is still in its notice time (its guid, price and end, measured in seconds: noticeTime), the one going on sale first at the front (the cheaper first at the same time). Each is
 /// bought with a burst (<see cref="ITradeWatchGame.BurstAsync"/>): <see cref="AttemptOffsetsMs"/>.Length requests with its guid and price (no page read, an item that stacks with guid "") at
-/// its end −0.4 s to +1.4 s every 0.2 s, timed in the game by the game's clock (the burst is handed to the game <see cref="LeadMs"/> before). The first buy that goes through stops the burst,
+/// its end from <see cref="AttemptBeforeMs"/> before to <see cref="AttemptAfterMs"/> after it every <see cref="AttemptGapMs"/> (by default −0.4 s to +1.4 s every 0.2 s: 10), timed in the game by the game's clock (the burst is handed to the game <see cref="LeadMs"/> before). The first buy that goes through stops the burst,
 /// switches the item off and drops the rest of the line; a burst without a buy gives the offer up and the next offer of the line is bought at its own time. The offers of one item are tried
 /// one after another (never two bursts of one item at once: two could both buy). The next check lines the offers up anew (without those that failed or are over).</item>
 /// </list>
 /// Server requests: every check (default every 10 minutes) asks for the favourites once per kind (2 requests) and the offers of every favourite switched on whose lowest notice price is at
-/// its limit or less (1 each); every offer tried costs at most <see cref="AttemptOffsetsMs"/>.Length buy requests. A failed check is tried again sooner (10 s, doubled, never later than the next check).
+/// its limit or less (1 each); every offer tried costs at most one buy request per time of its burst (10 by default). A failed check is tried again sooner (10 s, doubled, never later than the next check).
 /// </summary>
 public sealed class TradeWatch
 {
@@ -86,6 +86,43 @@ public sealed class TradeWatch
     /// </summary>
     public static readonly long[] AttemptOffsetsMs = [-400, -200, 0, 200, 400, 600, 800, 1000, 1200, 1400];
 
+    public const long DefaultAttemptGapMs = 200, MinAttemptGapMs = 50, MaxAttemptGapMs = 500;
+    public const long DefaultAttemptBeforeMs = 400, MaxAttemptBeforeMs = 3000, DefaultAttemptAfterMs = 1400, MaxAttemptAfterMs = 5000;
+
+    /// <summary>The room between two buy requests of a burst (the setting "구매 요청 간격", 50 ~ 500 ms).</summary>
+    public long AttemptGapMs
+    {
+        get => _attemptGapMs;
+        set => _attemptGapMs = Math.Clamp(value, MinAttemptGapMs, MaxAttemptGapMs);
+    }
+
+    /// <summary>How long before the end of the notice time the first request goes (the setting "구매 시작 (공개 전)", 0 ~ 3000 ms).</summary>
+    public long AttemptBeforeMs
+    {
+        get => _attemptBeforeMs;
+        set => _attemptBeforeMs = Math.Clamp(value, 0, MaxAttemptBeforeMs);
+    }
+
+    /// <summary>How long after the end of the notice time the requests go on at most (the setting "구매 끝 (공개 후)", 0 ~ 5000 ms).</summary>
+    public long AttemptAfterMs
+    {
+        get => _attemptAfterMs;
+        set => _attemptAfterMs = Math.Clamp(value, 0, MaxAttemptAfterMs);
+    }
+
+    private long _attemptGapMs = DefaultAttemptGapMs, _attemptBeforeMs = DefaultAttemptBeforeMs, _attemptAfterMs = DefaultAttemptAfterMs;
+
+    /// <summary>
+    /// The times of the requests of a burst from the end of the notice time (ms): <paramref name="beforeMs"/> before it, then every <paramref name="gapMs"/> while not later than
+    /// <paramref name="afterMs"/> after it (the defaults give −0.4 s ... +1.4 s, 10 requests).
+    /// </summary>
+    public static long[] AttemptOffsets(long gapMs, long beforeMs = DefaultAttemptBeforeMs, long afterMs = DefaultAttemptAfterMs)
+    {
+        gapMs = Math.Max(1, gapMs);
+        var count = (int)((beforeMs + afterMs) / gapMs) + 1;
+        return Enumerable.Range(0, count).Select(i => -beforeMs + i * gapMs).ToArray();
+    }
+
     /// <summary>How long before the first request a burst is handed to the game (it times the requests itself; this only has to cover the way there).</summary>
     public const long LeadMs = 3_000;
 
@@ -93,10 +130,10 @@ public sealed class TradeWatch
     public const long LateMs = 10_000;
 
     /// <summary>The times of the requests of a burst on the game's clock (ms) for an offer whose notice time ends at <paramref name="noticeEnd"/> (the game's noticeTime, seconds).</summary>
-    public static IReadOnlyList<long> AttemptTimes(long noticeEnd)
+    public static IReadOnlyList<long> AttemptTimes(long noticeEnd, long gapMs = DefaultAttemptGapMs, long beforeMs = DefaultAttemptBeforeMs, long afterMs = DefaultAttemptAfterMs)
     {
         var end = TradeAuto.ToMs(noticeEnd);
-        return AttemptOffsetsMs.Select(offset => end + offset).ToArray();
+        return AttemptOffsets(gapMs, beforeMs, afterMs).Select(offset => end + offset).ToArray();
     }
 
     private sealed record Target(string Guid, long Price, long Num, long EndAt, long Notice); // EndAt: the end on our clock; Notice: the game's noticeTime as given
@@ -263,7 +300,8 @@ public sealed class TradeWatch
             lock (_gate) Drop(id, target);
             var rule = RuleOf(id);
             if (rule is not { On: true, Limit: > 0 } || target.Price > rule.Limit) continue; // switched off or the limit lowered meanwhile
-            if (now > target.EndAt + AttemptOffsetsMs[^1] + LateMs)
+            var (gapMs, beforeMs, afterMs) = (AttemptGapMs, AttemptBeforeMs, AttemptAfterMs);
+            if (now > target.EndAt + afterMs + LateMs)
             {
                 Note($"burst {id} {target.Guid} at {target.Price}: too late, given up without a request");
                 GiveUp(id, target, "공개 시각을 놓침");
@@ -272,8 +310,9 @@ public sealed class TradeWatch
 
             Status = TradeWatchStatus.Buying;
             var oneAtATime = target.Guid.Length == 0 || target.Num > 1; // an offer of more than one: two answers could both be a buy
-            var task = _game.BurstAsync(id, target.Guid, target.Price, AttemptTimes(target.Notice), oneAtATime);
-            Note($"burst {id} {target.Guid} at {target.Price} (num {target.Num}{(oneAtATime ? ", one at a time" : "")}): on sale in {(target.EndAt - now) / 1000.0:0.0} s");
+            var times = AttemptTimes(target.Notice, gapMs, beforeMs, afterMs);
+            var task = _game.BurstAsync(id, target.Guid, target.Price, times, oneAtATime);
+            Note($"burst {id} {target.Guid} at {target.Price} (num {target.Num}{(oneAtATime ? ", one at a time" : "")}): -{beforeMs}..+{afterMs} ms every {gapMs} ms, {times.Count} requests, on sale in {(target.EndAt - now) / 1000.0:0.0} s");
             lock (_gate) _bursts[id] = new Burst(target, task);
             if (task.IsCompleted) await Collect(now); // (a test's game answers at once)
         }

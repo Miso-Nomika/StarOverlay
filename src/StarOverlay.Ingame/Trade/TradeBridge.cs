@@ -16,7 +16,7 @@ static class TradeBridge
 
     /// <summary>
     /// "trade.start": args "sale|num|rate", "list" (a server request), "cache" (the list the game holds, no request), "take|guid", "stock", and for the favourites "care" (two requests),
-    /// "carecache" (no request), "offers|configId" (in the notice time), "page|configId" (on sale), "buy|configId|price|guid", "burst|configId|price|guid|oneAtATime(0/1)|t1,t2,..." (at most 10 buy requests, each at its time on the game's
+    /// "carecache" (no request), "offers|configId" (in the notice time), "page|configId" (on sale), "buy|configId|price|guid", "burst|configId|price|guid|oneAtATime(0/1)|t1,t2,..." (at most 200 buy requests, each at its time on the game's
     /// clock) and "mail" (no request). Answers (true, ticket) or (false, "nomodule" / why).
     /// </summary>
     internal static (bool Ok, string Result) Start(string args)
@@ -107,11 +107,14 @@ static class TradeBridge
         return true;
     }
 
-    /// <summary>The times of a burst ("t1,t2,...", the game's clock in ms): 1 to 10 whole numbers, written into a Lua table as they are; null when anything else is in it.</summary>
+    /// <summary>
+    /// The times of a burst ("t1,t2,...", the game's clock in ms): 1 to 200 whole numbers (the plugin's window and gap give at most 161: 3 s before to 5 s after every 50 ms), written into
+    /// a Lua table as they are; null when anything else is in it.
+    /// </summary>
     static string? Times(string text)
     {
         var bits = text.Split(',');
-        if (bits.Length is < 1 or > 10) return null;
+        if (bits.Length is < 1 or > 200) return null;
         foreach (var bit in bits)
             if (!long.TryParse(bit, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var at) || at <= 0) return null;
         return string.Join(", ", bits);

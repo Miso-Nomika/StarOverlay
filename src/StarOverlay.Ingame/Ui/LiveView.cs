@@ -18,10 +18,13 @@ static class LiveView
     internal static double? Yaw { get; private set; }
 
     static float _next;
+    static bool _wasShown;
 
     /// <summary>Every frame: when it is time, reads the player and the camera and writes the rows again (<paramref name="shown"/>: the main screen is shown).</summary>
     internal static void Tick(UiRoot ui, bool shown)
     {
+        if (shown && !_wasShown) _next = 0f; // the main screen is back (after a loading screen or a full screen of the game): the values are written at once, not up to a quarter second late from where the player stood before
+        _wasShown = shown;
         if (!shown || ui == null || UnityEngine.Time.realtimeSinceStartup < _next) return;
         _next = UnityEngine.Time.realtimeSinceStartup + Interval;
         if (!ui.AnyLive()) return;

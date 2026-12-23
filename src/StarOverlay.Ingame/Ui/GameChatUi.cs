@@ -226,6 +226,12 @@ static class GameChatUi
     /// contain "UID" and that is drawn in the lower left part of the screen (other screens show UIDs too, in the middle). It is first found by its
     /// words, later by its name; a label that is not on screen is no reason to stay with it, so labels are searched again and one on screen wins.
     /// </summary>
+    /// <summary>
+    /// The character is in the world: the character info line was found on the main screen and that screen still exists (it is kept under the full screens
+    /// and the loading screens of the world; the login, server and character screens have none). No search: only the line found before is looked at.
+    /// </summary>
+    internal static bool InWorld() => _info != null && HudRoot(_info) != null;
+
     static Transform FindInfo()
     {
         if (_info != null && WhyHidden(_info) == null) return _info; // the usual case: a cheap check
@@ -397,7 +403,7 @@ static class GameChatUi
     /// Whether the game's loading screen ("loading_window_pc", drawn in the UILayerSystemTip layer) is on. The game builds its chat
     /// again at about 75 percent of a channel change or map move while that screen is still up, so the chat alone is not enough.
     /// </summary>
-    static bool LoadingScreenOn()
+    internal static bool LoadingScreenOn()
     {
         if (_tipLayer == null)
         {
@@ -437,39 +443,79 @@ static class GameChatUi
         }
 
         _chat = null;
-        // the whole search walks every screen element of the game, so while the chat is not there it is done twice a second at most; while the chat
-        // found before still exists and is only hidden (an inventory or full-screen window covers it) it comes back by itself, so the walk (only for a
-        // chat the game made anew) waits much longer
+        // the chat is always a direct child of the game's main layer, so only that layer's own children are looked at (twice a second at most); a chat put
+        // into the layer is told at once by the watch on it
         if (Time.realtimeSinceStartup < _nextSearch) return null;
-        _nextSearch = Time.realtimeSinceStartup + (_lastChat != null ? 3f : 0.5f);
-        foreach (var canvas in UnityEngine.Object.FindObjectsOfType<Canvas>())
-        {
-            if (canvas == null || !canvas.isRootCanvas || canvas.name.StartsWith("StarOverlay", StringComparison.Ordinal)) continue;
-            var found = FindActiveByPrefix(canvas.transform, "main_chat_pc", 0);
-            if (found != null)
-            {
-                _chat = found;
-                _lastChat = found;
-                return found;
-            }
-        }
-
-        return null;
+        _nextSearch = Time.realtimeSinceStartup + 0.5f;
+        if (_mainLayer == null) _mainLayer = _uiRoot == null ? null : _uiRoot.Find("UILayerMain");
+        if (_mainLayer == null) return null;
+        Watch(_mainLayer);
+        var found = ChatIn(_mainLayer);
+        if (found == null) return null;
+        _lastChat = found;
+        if (found.gameObject.activeInHierarchy) _chat = found;
+        return _chat;
     }
 
-    static Transform FindActiveByPrefix(Transform node, string prefix, int depth)
+    static Transform _mainLayer; // "UILayerMain" of the game's screen tree: its main screen and its chat
+
+    /// <summary>The game's chat in its layer: the one switched on, else the newest; null when there is none.</summary>
+    static Transform ChatIn(Transform layer)
     {
-        if (node == null || depth > 8) return null;
-        for (var i = 0; i < node.childCount; i++)
+        Transform newest = null;
+        for (var i = layer.childCount - 1; i >= 0; i--)
         {
-            var child = node.GetChild(i);
-            if (!child.gameObject.activeSelf) continue;
-            if (child.name.StartsWith(prefix, StringComparison.Ordinal)) return child;
-            var deeper = FindActiveByPrefix(child, prefix, depth + 1);
-            if (deeper != null) return deeper;
+            var child = layer.GetChild(i);
+            if (!child.name.StartsWith("main_chat_pc", StringComparison.Ordinal)) continue;
+            if (child.gameObject.activeInHierarchy) return child;
+            newest ??= child;
         }
 
-        return null;
+        return newest;
+    }
+
+    static bool _watchRegistered;
+    static Transform _watchedLayer;
+
+    /// <summary>Puts <see cref="ChatLayerWatch"/> on the layer the chat is in (once per layer object): a chat made anew there is then taken at once.</summary>
+    static void Watch(Transform layer)
+    {
+        if (layer == null || layer == _watchedLayer) return;
+        try
+        {
+            if (!_watchRegistered)
+            {
+                Il2CppInterop.Runtime.Injection.ClassInjector.RegisterTypeInIl2Cpp<ChatLayerWatch>();
+                _watchRegistered = true;
+            }
+
+            if (layer.GetComponent<ChatLayerWatch>() == null) layer.gameObject.AddComponent<ChatLayerWatch>();
+            _watchedLayer = layer;
+        }
+        catch (Exception e)
+        {
+            _watchedLayer = layer; // not tried again for this layer: the search finds the chat as before
+            Plugin.L.LogWarning("chat layer watch: " + e.Message);
+        }
+    }
+
+    /// <summary>
+    /// A screen was put into the chat's layer (<see cref="ChatLayerWatch"/>, in that frame): when it is the game's chat made anew, it is the chat from now on
+    /// (also while the game has not switched it on yet) and its own list is hidden before it is drawn.
+    /// </summary>
+    internal static void LayerChanged(Transform layer)
+    {
+        Transform made = null; // the newest, also when the one it replaces is still there
+        for (var i = layer.childCount - 1; i >= 0 && made == null; i--)
+        {
+            var child = layer.GetChild(i);
+            if (child.name.StartsWith("main_chat_pc", StringComparison.Ordinal)) made = child;
+        }
+
+        if (made == null) return;
+        _lastChat = made;
+        if (made.gameObject.activeInHierarchy) _chat = made;
+        GameChatInput.ChatMade(made);
     }
 
     static Transform _worldBox;
@@ -581,7 +627,7 @@ static class GameChatUi
         {
             var chat = FindChat();
             var content = chat == null ? null : Find(Find(chat, "node_channel"), "node_content");
-            if (content == null) return false;
+            if (content == null || content.childCount == 0 || WhyHidden(content) != null) return false; // the closed list: one look, not one for each entry
             for (var i = 0; i < content.childCount; i++)
             {
                 var entry = content.GetChild(i);

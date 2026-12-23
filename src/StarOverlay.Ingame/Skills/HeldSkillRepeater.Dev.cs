@@ -42,10 +42,86 @@ static partial class HeldSkillRepeater
         return state;
     }
 
+    /// <summary>The development logs are off (the service turns them on only while the packet viewer plugin is on): every log hook returns at once, before it reads the game.</summary>
+    internal static bool DevOff => !StarOverlay.Ingame.Ui.StickerCache.DevLogActive;
+
+    // ---- the test of a slow game (development build, only while the packet viewer is on): Ctrl+Shift+F10 goes from the game's own frame rate to 10 fps, to 10 fps with frames of up to 300 ms
+    // in between (a random pause of 0-200 ms in some frames), and back. Switching the packet viewer off gives the game its own frame rate back at once.
+    static int _frameMode;       // 0: the game's own, 1: 10 fps, 2: 10 fps with uneven frames
+    static int _savedFps, _savedVsync;
+    static readonly System.Random FrameJitter = new();
+
+    static partial void DevFrameTest()
+    {
+        if (_playLogPatched ? DevOff || !_playLogNeeded : !DevOff && _playLogNeeded) SyncPlayLog(_playLogNeeded); // the packet viewer was switched on or off
+        if (DevOff)
+        {
+            if (_frameMode != 0) SetFrameMode(0);
+            return;
+        }
+
+        if (_frameMode == 2 && FrameJitter.Next(3) == 0) System.Threading.Thread.Sleep(FrameJitter.Next(0, 200)); // an uneven frame now and then
+        if (!Input.GetKeyDown(KeyCode.F10)) return;
+        if (!(Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)) || !(Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))) return;
+        SetFrameMode((_frameMode + 1) % 3);
+    }
+
+    static void SetFrameMode(int mode)
+    {
+        try
+        {
+            if (_frameMode == 0 && mode != 0)
+            {
+                _savedFps = Application.targetFrameRate;
+                _savedVsync = QualitySettings.vSyncCount;
+            }
+
+            if (mode == 0)
+            {
+                QualitySettings.vSyncCount = _savedVsync;
+                Application.targetFrameRate = _savedFps;
+            }
+            else
+            {
+                QualitySettings.vSyncCount = 0; // a frame rate is kept only without vsync
+                Application.targetFrameRate = 10;
+            }
+
+            _frameMode = mode;
+            var text = mode switch { 0 => $"the game's own frame rate again ({_savedFps}, vsync {_savedVsync})", 1 => "10 fps", _ => "10 fps with uneven frames (up to about 300 ms)" };
+            Plugin.L.LogInfo("frame test: " + text);
+            StarOverlay.Ingame.Ui.StickerCache.Diag($"frame test: {text}{(char)10}");
+        }
+        catch (Exception e)
+        {
+            Plugin.L.LogWarning("frame test failed: " + e.Message);
+        }
+    }
+
     static bool _playLogPatched;
 
-    /// <summary>Development build: the read-only hooks of the play log (skill use, stages, the stage conditions, hits). Put in with the press hooks, as soon as "연속 입력" or "전투 개선" is on, so that 찰나 (1424) is logged without an air list.</summary>
-    static partial void PatchPlayLog()
+    static bool _playLogNeeded;
+
+    /// <summary>
+    /// Development build: the read-only hooks of the play log (skill use, stages, the stage conditions, hits; many of them called for every entity) are in only while the packet viewer is on and
+    /// "연속 입력" or "전투 개선" is on, and are taken out when either goes off (looked at every frame by DevFrameTest, a comparison of two flags).
+    /// </summary>
+    static partial void SyncPlayLog(bool needed)
+    {
+        _playLogNeeded = needed;
+        var on = needed && !DevOff;
+        if (on == _playLogPatched) return;
+        if (!on)
+        {
+            _playLogPatched = false;
+            Unpatch("staroverlay.skillrepeat.playlog");
+            return;
+        }
+
+        PatchPlayLog();
+    }
+
+    static void PatchPlayLog()
     {
         if (_playLogPatched) return;
         _playLogPatched = true;
@@ -203,6 +279,7 @@ static partial class HeldSkillRepeater
     /// <summary>The stage conditions "is the entity in the air / on the ground" (the steps that may pick the sky or the ground stages of a skill): what they answered, read only. The player's own only.</summary>
     static void LogStageCondition(string name, ZEntity entity, bool result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!InPlayWindow() || _conditionLogs > 60) return;
         try
         {
@@ -224,12 +301,14 @@ static partial class HeldSkillRepeater
     /// <summary>The play log is open for the next <paramref name="seconds"/> (CombatForms: a skill of its lists was fired).</summary>
     internal static void OpenPlayWindow(float seconds)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         _playWindowUntil = Time.realtimeSinceStartup + seconds;
         _conditionLogs = 0;
     }
 
     static void LogUseSuccess(int __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow()) PlayLog($"play: the game says the skill use succeeded: {__0}; {PlayState()}");
     }
 
@@ -311,19 +390,19 @@ static partial class HeldSkillRepeater
     /// <summary>찰나 starts or plays a stage: the play log is open for 1.5 s from now (also without an air list).</summary>
     static void OpenFlashWindow()
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         var until = Time.realtimeSinceStartup + 3f; // long enough for the longest stage of an ultimate or an imagine
         if (!InPlayWindow()) _stageTablesShown.Clear();
         // the line limits count from each use or stage, not from the window: skills chained without a pause keep one window open, and a limit per window cut the log off
         _hitLogs = 0;
-        _tornadoLogs = 0;
 
         if (until > _playWindowUntil) _playWindowUntil = until;
     }
 
-    /// <summary>One line of the play log: into sticker-diag.txt and into %LOCALAPPDATA%\StarOverlay\tornado-diag.txt (the file the service writes the hits of 찰나 and the tornadoes to, so both are in one file by the clock).</summary>
+    /// <summary>One line of the play log: into %LOCALAPPDATA%\StarOverlay\tornado-diag.txt only (the file the service writes the hits of 찰나 and the tornadoes to, so both are in one file by the clock).</summary>
     internal static void PlayLog(string text)
     {
-        StarOverlay.Ingame.Ui.StickerCache.Diag(text + (char)10);
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         TornadoLine(text);
     }
 
@@ -333,7 +412,7 @@ static partial class HeldSkillRepeater
     static string _tornadoPath;
 
     /// <summary>
-    /// A line of tornado-diag.txt ("HH:mm:ss.fff [game] text"), at most 800 per window of 찰나. The same line again (a condition asked at every frame) is counted and written once as "(the line above N more times)".
+    /// A line of tornado-diag.txt ("HH:mm:ss.fff [game] text"), at most 3000 per run of the game (with the 3000 of the service: the file stays small). The same line again (a condition asked at every frame) is counted and written once as "(the line above N more times)".
     /// The service appends to the same file, so it is opened shared and a busy file is tried again.
     /// </summary>
     static void TornadoLine(string text)
@@ -352,9 +431,10 @@ static partial class HeldSkillRepeater
 
     static void AppendTornado(string text)
     {
-        if (!StarOverlay.Ingame.Ui.StickerCache.DevLogActive || _tornadoLogs >= 800) return; // written only while the packet viewer is on
+        if (!StarOverlay.Ingame.Ui.StickerCache.DevLogActive || _tornadoLogs >= 3000) return; // written only while the packet viewer is on; at most 3000 lines per run of the game
         _tornadoLogs++;
         var bytes = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:HH:mm:ss.fff} [game] {text}{Environment.NewLine}");
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         for (var attempt = 0; attempt < 5; attempt++)
         {
             try
@@ -366,8 +446,9 @@ static partial class HeldSkillRepeater
                     _tornadoPath = System.IO.Path.Combine(folder, "tornado-diag.txt");
                 }
 
-                using var file = new System.IO.FileStream(_tornadoPath, System.IO.FileMode.Append, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
-                file.Write(bytes, 0, bytes.Length);
+                using (var file = new System.IO.FileStream(_tornadoPath, System.IO.FileMode.Append, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                    file.Write(bytes, 0, bytes.Length);
+                Perf.Add(Perf.Slot.DiagWrite, started);
                 return;
             }
             catch (System.IO.IOException)
@@ -520,6 +601,7 @@ static partial class HeldSkillRepeater
 
     static void LogStageEnter(object __instance, object __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!OwnedByPlayer(__instance)) return;
         if (IsFlashBlock(__0)) OpenFlashWindow();
         if (!InPlayWindow()) return;
@@ -530,52 +612,62 @@ static partial class HeldSkillRepeater
 
     static void LogStageExit(object __instance, object __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!InPlayWindow() || !OwnedByPlayer(__instance)) return;
         PlayLog($"stage: exit after {(Time.realtimeSinceStartup - _stageEnteredAt) * 1000f:0} ms, {BlockText(__0)}; {PlayState()}");
     }
 
     static void LogSkillStop(object __instance, object __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"stage: the skill stops, {BlockText(__0)}; {PlayState()}");
     }
 
     static void LogSwitchStage(object __instance, int __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"stage: CtrlSkillComp.SwitchToNextStage({__0}); {PlayState()}");
     }
 
     static void LogSyncTrigger(object __instance, int __0, int __1)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"stage: CtrlSkillComp.onSyncSkillStageTrigger exitType {__0} uuid {__1}; {PlayState()}");
     }
 
     static void LogSyncStageEnd(object __instance, int __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"stage: CtrlSkillComp.syncSkillStageEnd uuid {__0} (the client tells the stage end); {PlayState()}");
     }
 
     static void LogBtnState(object __instance, int __0, bool __1, bool __2)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"stage: CtrlSkillComp.forceSyncBtnState uuid {__0} press {__1} fire trigger {__2}; {PlayState()}");
     }
 
     static void LogForceSwitch(object __instance, int __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && IsPlayerBlock(__instance)) PlayLog($"stage: LogicRuntimeBlock.ForceSwitchStage({__0}), {BlockText(__instance)}; {PlayState()}");
     }
 
     static void LogBlockRun(object __instance, int __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && IsPlayerBlock(__instance)) PlayLog($"stage: LogicRuntimeBlock.Run(start stage {__0}), {BlockText(__instance)}; {PlayState()}");
     }
 
     static void LogForceChange(object __instance, object __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && OwnedByPlayer(__instance)) PlayLog($"stage: ForceChangeSkill (from the server) {Describe(__0, 0)}; {PlayState()}");
     }
 
     static void LogCondition(ZEntity __0, object __1, object __2, bool __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!InPlayWindow() || !IsPlayer(__0)) return;
         var type = IntOf(Prop(__1, "ConditionType"));
         var compare = CompareName(Prop(__1, "CompareType"));
@@ -591,39 +683,46 @@ static partial class HeldSkillRepeater
 
     static void LogBehave(ZEntity __0, object __1, object __2)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!InPlayWindow() || !IsPlayer(__0)) return;
         PlayLog($"behave: {Describe(__1, 2)}; {BlockText(__2)}");
     }
 
     static void LogTiming(ZEntity __0, object __1, object __2)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!InPlayWindow() || !IsPlayer(__0)) return;
         PlayLog($"timing: {Describe(__1, 2)}; block {Value(Prop(Prop(__2, "BlockData"), "LogicDataId"), 0)} stage {StageIdx(__2)}");
     }
 
     static void LogFireTrigger(int __0, int __1, ZEntity __2)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!InPlayWindow() || !IsPlayer(__2)) return;
         PlayLog($"trigger fired: stage trigger type {__0} param {__1}");
     }
 
     static void LogSetNextStage(ZEntity __0, object __1, object __2)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && IsPlayer(__0)) PlayLog($"behave done: set next stage, params {Value(__1, 1)}, {BlockText(__2)}");
     }
 
     static void LogBehaveStageEnd(ZEntity __0, object __1, object __2)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && IsPlayer(__0)) PlayLog($"behave done: stage end, params {Value(__1, 1)}, {BlockText(__2)}");
     }
 
     static void LogFixedStage(ZEntity __0, object __1, object __2)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (InPlayWindow() && IsPlayer(__0)) PlayLog($"behave done: enter fixed stage, params {Value(__1, 1)}, {BlockText(__2)}");
     }
 
     static void LogCtrlUseSkill(object __instance, int __0, SkillControlData __1, bool __2, bool __3, bool __4, bool __5, bool __6)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!OwnedByPlayer(__instance)) return;
         var data = __1 == null ? 0 : RowId(__1);
 
@@ -655,6 +754,7 @@ static partial class HeldSkillRepeater
     /// <summary>A fire of a watched skill (공중 반격 1419, 찰나 1424) is made: the gate log is open for 0.15 s, with one line of the player's state.</summary>
     static void OpenGate(SkillControlData data, bool ours)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         var id = data == null ? 0 : RowId(data);
         if (!WatchSkills.Contains(id)) return;
         var now = Time.realtimeSinceStartup;
@@ -772,64 +872,76 @@ static partial class HeldSkillRepeater
 
     static void LogGateInput(object __instance, int __0, SkillControlData __1, bool __2, bool __3)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (OwnedByPlayer(__instance) && __instance is PlayerCtrlComp) _playerCtrl = __instance;
         if (GatePlayer(__instance)) GateLog($"PlayerCtrlComp.onInputSkill(slot {__0}, data {(__1 == null ? 0 : RowId(__1))}, active {__2}, indicator {__3}); {PlayerState(__instance)}");
     }
 
     static void LogGateInputForced(object __instance, int __0, SkillControlData __1, bool __2, bool __3)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GatePlayer(__instance)) GateLog($"PlayerCtrlComp.onInputSkillForceUsed(slot {__0}, data {(__1 == null ? 0 : RowId(__1))}, active {__2}, forced {__3})");
     }
 
     static void LogGateSkyComp(object __instance, SkillControlData __0, bool __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GatePlayer(__instance)) GateLog($"PlayerCtrlComp.CheckSkySkill(data {(__0 == null ? 0 : RowId(__0))}) => {__result}{(CombatForms.SpoofInFire ? " (inside the fire of an air/ground-list skill: 땅/공중 형태 answers true)" : "")}");
     }
 
     static void LogGateSkySkill(object __instance, SkillControlData __0, bool __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GatePlayer(__instance)) GateLog($"PlayerCtrlSkill.CheckSkySkill(data {(__0 == null ? 0 : RowId(__0))}) => {__result}{(CombatForms.SpoofInFire ? " (inside the fire of an air/ground-list skill: 땅/공중 형태 answers true)" : "")}");
     }
 
     static void LogGateCanSwitch(object __instance, int __0, bool __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GatePlayer(__instance)) GateLog($"CharCtrlCompBase.CanSwitchToSkillState({__0}) => {__result}");
     }
 
     static void LogGateNewSkill(object __instance, int __0, bool __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GatePlayer(__instance)) GateLog($"PlayerCtrlSkill.CanSwitchToNewSkill({__0}) => {__result}");
     }
 
     static void LogGateCanEnter(object __instance, Zproto.EActorState __0, ECheckEnterResult __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GatePlayer(__instance)) GateLog($"CtrlCompBase.CanEnterState({__0}) => {__result} (current {Il2CppName(Prop(__instance, "CurrentCtrlBase"))})");
     }
 
     static void LogGateTrySwitch(object __instance, Zproto.EActorState __0)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GatePlayer(__instance)) GateLog($"CtrlCompBase.TrySwitchState({__0}) (current {Il2CppName(Prop(__instance, "CurrentCtrlBase"))})");
     }
 
     static void LogGateStateChanged(object __instance, Zproto.EActorState __0, Zproto.EActorState __1)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (OwnedByPlayer(__instance)) _playerCtrl = __instance;
         if (GatePlayer(__instance)) GateLog($"actor state {__0} -> {__1}");
     }
 
     static void LogGateCantInput(int __0, bool __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GateOpen()) GateLog($"ZSkillInputMgr.checkCantInput({__0}) => {__result}");
     }
 
     static void LogGateCanUsed(SkillControlData __0, bool __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (GateOpen()) GateLog($"ZSkillInputMgr.checkSkillCanUsed(data {(__0 == null ? 0 : RowId(__0))}) => {__result}");
     }
 
     /// <summary>ZSkillShow has no owner entity (its Source is a data type): the show is the player's when its uuid is the one the player's stage just started with (ZEntityHelper.PlaySkillStage, checked by entity). It does not open the window.</summary>
     static void LogShowStage(int __0, int __1, long __2, bool __4)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         // also a show of a watched stage group (the player's own skill may be shown without ZEntityHelper.PlaySkillStage, which sets the uuid)
         if (InPlayWindow() && ((__2 != 0 && __2 == _playerStageUuid) || WatchStages.Contains(__0))) PlayLog($"play: skill show stage effect {__0}, stage {__1}, uuid {__2}, passive {__4}; {PlayState()}");
     }
@@ -839,6 +951,7 @@ static partial class HeldSkillRepeater
 
     static void LogServerBuff(object __instance, object __0, bool __1)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         try
         {
             if (!OwnedByPlayer(__instance)) return;
@@ -855,6 +968,7 @@ static partial class HeldSkillRepeater
 
     static void LogClientBuff(object __instance, object __0, int __1, int __2, float __3)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         try
         {
             if (!OwnedByPlayer(__instance)) return;
@@ -868,6 +982,7 @@ static partial class HeldSkillRepeater
 
     static void LogPlayStage(ZEntity __0, int __1, int __2, long __3, bool __5)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         try
         {
             if (!IsPlayer(__0)) return;
@@ -884,6 +999,7 @@ static partial class HeldSkillRepeater
     /// <summary>A hit the client shows (ZEntityHelper.SkillPlayBeHit / BulletPlayBeHit) while the play log is open: the hit entity, the show id, the category, the attacker (the player or another uuid: a bullet or summon), the hit index, client hit. At most 80 per window.</summary>
     static void LogHit(string kind, ZEntity entity, long showId, int category, long attacker, int hitIndex, bool clientHit)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!InPlayWindow() || _hitLogs >= 80) return;
         try
         {
@@ -905,6 +1021,7 @@ static partial class HeldSkillRepeater
     /// <summary>A bullet entity starts its show (ZEntityHelper.PlayBullet) while the play log is open: its uuid and the bullet uuid.</summary>
     static void LogPlayBullet(ZEntity __0, long __1)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!InPlayWindow() || _hitLogs >= 80) return;
         try
         {
@@ -918,16 +1035,19 @@ static partial class HeldSkillRepeater
 
     static partial void DevProveKeyIds(int action, KeyWatch watch, bool down, bool mouse)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: the game's key setting of action {action} ({watch.BindingText}) {(down ? "matches" : "does NOT match")} the {(mouse ? "mouse button" : "key")} that is down: the physical {(mouse ? "mouse buttons" : "keys")} {(down ? "are" : "are not")} used for a key the game did not handle{(char)10}");
     }
 
     static partial void DevFocusBack(bool focusBack, ZInputManager input, bool anyKey)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (focusBack) StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: the game has the focus again; {InputState(input, anyKey)}; holds {Held.Count}{(char)10}");
     }
 
     static partial void DevUnhandledLog(float now, int action, KeyWatch watch, bool gameDown, bool physicalDown, ZInputManager input, bool anyKey)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (now >= watch.LogAt)
         {
             watch.LogAt = now + 0.5f;
@@ -937,11 +1057,13 @@ static partial class HeldSkillRepeater
 
     static partial void DevPressForGame(string result, int action, bool gameDown)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: {result} (action {action}, the game's input says down {gameDown}){(char)10}");
     }
 
     static partial void DevConditionReady(int id, SkillControlData data, bool usable)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         var inSky = false;
         var inCd = false;
         try
@@ -964,6 +1086,7 @@ static partial class HeldSkillRepeater
     /// <summary>The game's answer to a fire (a postfix of FirePlaySkillEvent, development build only).</summary>
     static void AfterFire(SkillControlData skillEnt, bool __result)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (_pressInProgress && !_repeating && !_firingCondition) StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: the game's answer to the press of skill {RowId(skillEnt)}: took {__result}{(char)10}");
         if (GateOpen()) GateLog($"FirePlaySkillEvent(data {RowId(skillEnt)}) returned {__result}; {PlayerState(_playerCtrl)}");
     }
@@ -1004,8 +1127,10 @@ static partial class HeldSkillRepeater
             }
 
             var bytes = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:HH:mm:ss.fff} t{Time.realtimeSinceStartup:0.000} {text}{Environment.NewLine}");
-            using var file = new System.IO.FileStream(_condDiagPath, System.IO.FileMode.Append, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
-            file.Write(bytes, 0, bytes.Length);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            using (var file = new System.IO.FileStream(_condDiagPath, System.IO.FileMode.Append, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                file.Write(bytes, 0, bytes.Length);
+            Perf.Add(Perf.Slot.DiagWrite, started);
         }
         catch (Exception)
         {
@@ -1056,6 +1181,7 @@ static partial class HeldSkillRepeater
 
     static partial void DevConditionRule(int idA, int index, Rule rule, int stacks, int idD)
     {
+        if (DevOff || _condDiagLines >= 3000) return; // the packet viewer is off, or the log is full: nothing is read or written
         var source = _repeating ? "repeat" : _pressInProgress ? "press" : "other";
         var head = $"rule #{index} for skill {idA} ({source}): ";
         var buff = rule.Buff > 0 ? $"buff {rule.Buff} has {stacks} stack(s), needs {rule.Stacks}: {(stacks >= rule.Stacks ? "met" : "NOT met, rule skipped")}; " : "by skill; ";
@@ -1070,11 +1196,53 @@ static partial class HeldSkillRepeater
         CondLog(head + buff + ds + (idD > 0 ? $"; chosen D {idD}" : "; no D can be used now") + $"; {PlayState()}; slots {CondSlots()}");
     }
 
-    static partial void DevConditionOutcome(int idA, string outcome) => CondLog($"press of skill {idA} ({(_repeating ? "repeat" : _pressInProgress ? "key press" : "other")}): {outcome}");
+    static partial void DevConditionOutcome(int idA, int what, int idD, bool fired)
+    {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
+        CondOutcome(idA, what switch
+        {
+            OutcomeGaveUp => "gave up: the game has turned the condition skill " + idD + " down for over a second, the skill goes out as itself",
+            OutcomeFired => "the condition skill " + idD + " goes out in place (the game took it: " + fired + ")",
+            OutcomeGaveUpWait => "gave up waiting for the condition skill " + idD + " of the new buff for over a second: the skill goes out as itself",
+            _ => "no rule gave a condition skill: the skill goes out as itself",
+        });
+    }
+
+    static void CondOutcome(int idA, string outcome)
+    {
+        CondLog($"press of skill {idA} ({(_repeating ? "repeat" : _pressInProgress ? "key press" : "other")}): {outcome}");
+    }
+
+    static string _lastWaitCheck; // the last line of DevWaitCheck without its time: the same answer again is not written
+
+    /// <summary>
+    /// The check whether A waits for the D of a new buff (ConditionShownOffCooldown), part by part, at a try in which the game turned D down: "wait check for D 1431 (A 1419): waits False; cd False, click cd True, ...".
+    /// Written also when A does not wait, so a line with "waits False" right before an A that went out once more shows which part stopped the wait. The same line again is not written.
+    /// </summary>
+    static partial void DevWaitCheck(int idA, int idD, bool shownOff)
+    {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
+        var flags = "not shown in a slot";
+        try
+        {
+            if (_slotShown.TryGetValue(idD, out var data) && data != null)
+                flags = $"cd {data.IsInSkillCd}, click cd {data.IsInClickCd}, slot cd {data.SlotIsInCD()}, disabled {data.IsDisable}, silent {data.IsSilent()}, resources {data.CheckSkillResCanUsed(out _)}";
+        }
+        catch (Exception e)
+        {
+            flags = "unreadable: " + e.Message;
+        }
+
+        var text = $"wait check for D {idD} (A {idA}): waits {shownOff}; {flags}";
+        if (text == _lastWaitCheck) return;
+        _lastWaitCheck = text;
+        CondLog(text + $"; {CondSince(idD)}");
+    }
 
     /// <summary>A waits for the D of a new buff: what the game says of D (to see why it turns D down, if the wait was wrong).</summary>
     static partial void DevConditionWait(int idA, int idD)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         var flags = "unreadable";
         try
         {
@@ -1085,11 +1253,12 @@ static partial class HeldSkillRepeater
         {
         }
 
-        DevConditionOutcome(idA, $"the buff has just appeared: the skill waits for the condition skill {idD} (the game turns it down for the moment; {flags})");
+        CondOutcome(idA, $"the buff has just appeared: the skill waits for the condition skill {idD} (the game turns it down for the moment; {flags})");
     }
 
     static partial void DevOutsideFire(SkillControlData skillEnt)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!_active || _rules.Count == 0 || skillEnt == null) return;
         var id = RowId(skillEnt);
         foreach (var rule in _rules)
@@ -1105,6 +1274,7 @@ static partial class HeldSkillRepeater
 
     static partial void DevRuleBuff(int buffId, string text)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         foreach (var rule in _rules)
             if (rule.Buff == buffId)
             {
@@ -1115,11 +1285,13 @@ static partial class HeldSkillRepeater
 
     static partial void DevConditionGiveUp(int idD, int idA)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"rule: the game has not taken the condition skill {idD} for a second, the skill {idA} goes out{(char)10}");
     }
 
     static partial void DevConditionFired(int idA, int idD, bool fired, SkillControlData dData, SkillControlData aData)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (fired) _condLastSent[idD] = Time.realtimeSinceStartup;
         StarOverlay.Ingame.Ui.StickerCache.Diag($"rule: the skill {idA} was about to go out, the condition skill {idD} was fired instead: the game took it {fired}{(char)10}");
         if (!fired) StarOverlay.Ingame.Ui.StickerCache.Diag($"rule: turned down: condition skill {idD} (play in sky {SafeSky(dData)}), skill {idA} (play in sky {SafeSky(aData)}){(char)10}");
@@ -1127,6 +1299,7 @@ static partial class HeldSkillRepeater
 
     static partial void DevKeyUpEnded(int action)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         foreach (var hold in Held)
             if (hold.Keys.Length == 0 && hold.ActionId == action)
                 StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: ended by a key up of its action {action} (slot {hold.Slot}, skill {hold.Skill}, key unknown){(char)10}");
@@ -1134,21 +1307,25 @@ static partial class HeldSkillRepeater
 
     static partial void DevNoFire(int slot, int known, Hold waiting)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: the game gave no fire for the press of slot {slot} (the skill last taken there: {known}); repeat {waiting.Repeat}{(char)10}");
     }
 
     static partial void DevOpenGate(SkillControlData skillEnt)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (_active || _pressReport) OpenGate(skillEnt, _repeating || _firingCondition);
     }
 
     static partial void DevHoldPress(SkillControlData skillEnt, int slot, int skill, Hold hold)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: press of skill {RowId(skillEnt)} (slot {slot}, learned skill {skill}); repeat {hold.Repeat}{(char)10}");
     }
 
     static partial void DevCacheInput(int slotId)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         foreach (var hold in Held)
             if (hold.Slot == slotId && hold.Keys.Length > 0 && IsStillDown(hold))
                 StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: kept, the game's cacheInput (slot {slotId}, skill {hold.Skill}) came while its key is still down{(char)10}");
@@ -1156,16 +1333,19 @@ static partial class HeldSkillRepeater
 
     static partial void DevHoldEnded(Hold hold)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: ended, its key is up (slot {hold.Slot}, skill {hold.Skill}){(char)10}");
     }
 
     static partial void DevHoldEndedNoKey(Hold hold)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: ended, no key is down for 0.15 s and its key is unknown (slot {hold.Slot}, skill {hold.Skill}){(char)10}");
     }
 
     static partial void DevNotRepeated(Hold top, float now)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!top.Noted)
         {
             top.Noted = true;
@@ -1175,6 +1355,7 @@ static partial class HeldSkillRepeater
 
     static partial void DevEventKept(Hold current)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (!current.Noted && current.Args != null && ActionOf(current.Args) != current.ActionId)
         {
             current.Noted = true;
@@ -1184,21 +1365,25 @@ static partial class HeldSkillRepeater
 
     static partial void DevSlotEmpty()
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"repeat: the slot of the held key shows no skill, nothing is pressed{(char)10}");
     }
 
     static partial void DevSkipped(Hold current)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         StarOverlay.Ingame.Ui.StickerCache.Diag($"hold: stops repeating, the slot {current.Slot} shows a skill that is not switched on{(char)10}");
     }
 
     static partial void DevEarlyTaken(Hold current, float now)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (_earlyTries > 0) StarOverlay.Ingame.Ui.StickerCache.Diag($"repeat: skill {current.Skill} was taken after {_earlyTries} early tries in {(now - _earlyFirstAt) * 1000f:0} ms{(char)10}");
     }
 
     static partial void DevEarlyReport(float now)
     {
+        if (DevOff) return; // the packet viewer is off: nothing is read or written
         if (_earlyCalls > 0 && now >= _earlyLogAt)
         {
             _earlyLogAt = now + 2f;

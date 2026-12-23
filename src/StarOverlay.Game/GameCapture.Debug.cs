@@ -31,7 +31,7 @@ public sealed partial class GameCapture
 
     static void FlashServer(string name, Google.Protobuf.MessageParser parser, ReadOnlySpan<byte> payload)
     {
-        if (!FlashRecent) return;
+        if (!PacketDebug.Active || !FlashRecent) return; // the development logs (and their parsing) only while the packet viewer is on
         try
         {
             TornadoWrite($"{name} {parser.ParseFrom(payload.ToArray())}");
@@ -45,6 +45,7 @@ public sealed partial class GameCapture
     /// <summary>The stage messages the client sends (as a notify or as a call): ClientStageEnd (current stage, next stage, condition id, trigger index) and SyncSkillStageTrigger, for the uuid of a 찰나.</summary>
     static void FlashClientStage(uint method, ReadOnlySpan<byte> body, string via)
     {
+        if (!PacketDebug.Active) return; // the development logs (and their parsing) only while the packet viewer is on
         try
         {
             if (method == (uint)ActivityNtf.ClientStageEnd)
@@ -70,9 +71,8 @@ public sealed partial class GameCapture
     // the client's own notifies (UseSkill, ClientTargetChange, SetAiming, NewMove ...) are the WorldActivityNtf service; every other service is the server talking to the client
     static void OnClientNotify(NotifyId id, ReadOnlySpan<byte> payload, ExtraPacketData extra)
     {
-        if (id.ServiceId != (ulong)EServiceId.WorldActivityNtf) return;
+        if (!PacketDebug.Active || id.ServiceId != (ulong)EServiceId.WorldActivityNtf) return; // the development logs (and their parsing) only while the packet viewer is on
         if (id.MethodId is (uint)ActivityNtf.ClientStageEnd or (uint)ActivityNtf.SyncSkillStageTrigger) FlashClientStage((uint)id.MethodId, payload, "notify");
-        if (!PacketDebug.Active && id.MethodId != (uint)ActivityNtf.UseSkill) return;
         var name = Enum.IsDefined(typeof(ActivityNtf), (int)id.MethodId) ? ((ActivityNtf)id.MethodId).ToString() : "알 수 없음(0x" + id.MethodId.ToString("X") + ")";
         var detail = "";
         try
@@ -107,11 +107,12 @@ public sealed partial class GameCapture
             detail = "(해석 실패)";
         }
 
-        if (PacketDebug.Active) PacketDebug.Record(name, detail, extra.ArrivalTime);
+        PacketDebug.Record(name, detail, extra.ArrivalTime);
     }
 
     static void OnClientCall(ProxyId id, ReadOnlySpan<byte> payload, ExtraPacketData extra)
     {
+        if (!PacketDebug.Active) return; // the development logs (and their parsing) only while the packet viewer is on
         if (id.ServiceId == (uint)EProxyServiceId.World && id.MethodId is (uint)WorldCall.ClientStageEnd or (uint)WorldCall.SyncSkillStageTrigger)
         {
             try
@@ -138,7 +139,6 @@ public sealed partial class GameCapture
             }
         }
 
-        if (!PacketDebug.Active) return;
         var name = id.ServiceId == (uint)EProxyServiceId.World && Enum.IsDefined(typeof(WorldCall), (int)id.MethodId) ? "호출 " + (WorldCall)id.MethodId : "호출 " + id.ServiceId + "/0x" + id.MethodId.ToString("X");
         PacketDebug.Record(name, CallDetail(id, payload), extra.ArrivalTime);
     }
@@ -280,6 +280,7 @@ public sealed partial class GameCapture
 
     void DiagDungeonSync(Zproto.DungeonSyncData data)
     {
+        if (!PacketDebug.Active) return; // the development logs (and their parsing) only while the packet viewer is on
         if (data == null) { DiagLine("sync null VData"); return; }
         var fields = new List<string>();
         if (data.FlowInfo != null) fields.Add("flow(state=" + data.FlowInfo.State + ",result=" + data.FlowInfo.Result + ")");
@@ -297,6 +298,7 @@ public sealed partial class GameCapture
 
     void DiagDungeonDirty(BPSR_ZDPSLib.Blobs.DungeonDirtyData d, EStreamType type, int bytes)
     {
+        if (!PacketDebug.Active) return; // the development logs (and their parsing) only while the packet viewer is on
         var fields = new List<string>();
         if (d.FlowInfo != null) fields.Add("flow(state=" + d.FlowInfo.State + ",result=" + d.FlowInfo.Result + ")");
         if (d.Target != null) fields.Add("target(" + (d.Target.TargetData?.Count ?? -1) + ":" + string.Join(",", (d.Target.TargetData ?? []).Take(8).Select(t => t.Key + "/" + t.Value.TargetId + "/n" + t.Value.Nums + "/c" + t.Value.Complete)) + ")");
@@ -355,6 +357,7 @@ public sealed partial class GameCapture
     /// </summary>
     void DiagTornado(SyncDamageInfo hit, long target, long attacker)
     {
+        if (!PacketDebug.Active) return; // the development logs (and their parsing) only while the packet viewer is on
         if (!TornadoSkills.TryGetValue(hit.OwnerId, out var name)) return;
         var self = Volatile.Read(ref _self);
         if (self == 0 || attacker != self) return;

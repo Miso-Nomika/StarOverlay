@@ -3,7 +3,7 @@ using Zproto;
 namespace StarOverlay.Game;
 
 /// <summary>
-/// Development builds only (scene-diag.txt in %LOCALAPPDATA%\StarOverlay): what the server tells about a scene and its collectables, to find out whether it says anywhere which
+/// Development builds only, while the packet viewer is on (scene-diag.txt in %LOCALAPPDATA%\StarOverlay): what the server tells about a scene and its collectables, to find out whether it says anywhere which
 /// treasure chests a character opened. Written: every attribute of the scene when a scene is entered (id, name, length and the first bytes), every collectable
 /// (entity type 16) the server sends with its attributes, and every collectable it takes away with the reason. At most 4000 lines per run.
 /// </summary>
@@ -16,6 +16,9 @@ public sealed partial class GameCapture
     [System.Diagnostics.Conditional("DEV_TOOLS")]
     static void TraceSceneAttrs(string where, AttrCollection? attrs)
     {
+#if DEV_TOOLS
+        if (!StarOverlay.Framework.PacketDebug.Active) return; // written only while the packet viewer is on: nothing is read for it otherwise
+#endif
         if (attrs?.Attrs == null) return;
         TraceScene($"{where}: {attrs.Attrs.Count} attrs");
         foreach (var attr in attrs.Attrs)
@@ -28,6 +31,9 @@ public sealed partial class GameCapture
     [System.Diagnostics.Conditional("DEV_TOOLS")]
     static void TraceCollectAppear(Entity entity)
     {
+#if DEV_TOOLS
+        if (!StarOverlay.Framework.PacketDebug.Active) return; // written only while the packet viewer is on: nothing is read for it otherwise
+#endif
         if (((entity.Uuid >> 6) & 31) != (long)EEntityType.EntCollection) return;
         var attrs = entity.Attrs?.Attrs;
         var text = attrs == null ? "" : string.Join(" ", attrs.Select(a => $"{a.Id}:{(EAttrType)a.Id}={Convert.ToHexString(a.RawData?.ToByteArray() ?? [], 0, Math.Min(a.RawData?.Length ?? 0, 16))}"));
@@ -37,6 +43,9 @@ public sealed partial class GameCapture
     [System.Diagnostics.Conditional("DEV_TOOLS")]
     static void TraceCollectGone(DisappearEntity gone)
     {
+#if DEV_TOOLS
+        if (!StarOverlay.Framework.PacketDebug.Active) return; // written only while the packet viewer is on: nothing is read for it otherwise
+#endif
         if (((gone.Uuid >> 6) & 31) != (long)EEntityType.EntCollection) return;
         TraceScene($"collect gone uid {gone.Uuid >> 16} uuid {gone.Uuid} type {gone.Type}");
     }
@@ -60,14 +69,16 @@ public sealed partial class GameCapture
             var name = method.ToString();
             cap.RegisterProxyHandler(world, (uint)method, (payload, returnUid, extra) =>
             {
+                if (!StarOverlay.Framework.PacketDebug.Active) return; // the packet viewer off: nothing is read or counted
                 var bytes = payload.ToArray();
                 string text;
                 try { text = read(bytes); } catch (Exception) { text = "(unreadable)"; }
                 TraceScene($"call {name} #{returnUid} {text} bytes {Convert.ToHexString(bytes)}");
-                if (StarOverlay.Framework.PacketDebug.Active) StarOverlay.Framework.PacketDebug.Record("호출 " + name, "", extra.ArrivalTime);
+                StarOverlay.Framework.PacketDebug.Record("호출 " + name, "", extra.ArrivalTime);
             });
             cap.RegisterProxyReturnHandler(world, (uint)method, (payload, returnUid, _) =>
             {
+                if (!StarOverlay.Framework.PacketDebug.Active) return;
                 var bytes = payload.ToArray();
                 string text;
                 try { text = World.Types.Interaction_Ret.Parser.ParseFrom(bytes).Ret.ToString(); } catch (Exception) { text = "(unreadable)"; }
@@ -81,7 +92,7 @@ public sealed partial class GameCapture
     static void TraceScene(string text)
     {
 #if DEV_TOOLS
-        if (_sceneTraceLines >= 4000) return;
+        if (!StarOverlay.Framework.PacketDebug.Active || _sceneTraceLines >= 4000) return;
         _sceneTraceLines++;
         try
         {

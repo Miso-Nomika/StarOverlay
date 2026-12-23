@@ -59,6 +59,7 @@ static partial class TargetAssistBridge
 
     // development build only: implemented in TargetAssistBridge.Dev.cs (the calls are removed from a release build)
     static partial void ProbeTick();
+    static partial void ProbeWatch();
     static partial void LogCost();
     static partial void LogFlags(Enemy enemy, string name, long hp, long maxHp);
     static partial void LogSameNames(List<Enemy> shown, Dictionary<long, (string Name, int Level, long Hp, long MaxHp, long Break, long MaxBreak)> details);
@@ -111,19 +112,20 @@ static partial class TargetAssistBridge
         _showCircles = dto.ShowCircles;
         _manualAim = dto.ManualAim;
         _blockAuto = dto.BlockGameAuto;
-        if (_active && (_manualAim || (_areaSelect && _blockAuto))) PatchLockKey(); // the lock key's time is also what the block of the game's own choosing needs
+        SetLockKey(_active && (_manualAim || (_areaSelect && _blockAuto))); // the lock key's time is also what the block of the game's own choosing needs
         _acquirePx = Mathf.Clamp(dto.AcquirePx, 50, 500);
         _releasePx = Mathf.Max(Mathf.Clamp(dto.ReleasePx, 100, 800), _acquirePx);
         _switchMargin = Mathf.Clamp(dto.SwitchMargin, 10, 60);
         if (!_showList || !_active) _lastSent = ""; // the window clears its list itself; a list shown again is sent again
         if (!_active) AimMarker.Hide();
-        if (_active && _areaSelect && _blockAuto) PatchBlockAuto();
+        SetBlockAuto(_active && _areaSelect && _blockAuto);
         if (!_active || !_areaSelect) RestoreRanges(); // the game's own distances are back as soon as the plugin or the distance setting goes off
     }
 
     /// <summary>Every frame: five times a second the centre correction, twice a second the distances and the report of the enemies.</summary>
     public static void Tick()
     {
+        ProbeWatch(); // development build: the probe hooks are taken out while the packet viewer or the plugin is off
         if (!_active || !GameLua.Ready) return;
         try
         {
@@ -140,8 +142,11 @@ static partial class TargetAssistBridge
 
             ProbeTick();
             UpdateAim();
-            if ((_centerFix || _areaSelect)) TrackAttack();
-            if (_switchOnKill && Application.isFocused) WatchKill();
+            var track = _centerFix || _areaSelect;
+            var watch = _switchOnKill && Application.isFocused;
+            var player = track || watch ? Manager()?.PlayerEnt : null; // read once for both
+            if (track) TrackAttack(player);
+            if (watch) WatchKill(player);
 
             if ((_centerFix || _switchOnKill || _areaSelect) && Time.realtimeSinceStartup >= _nextAuto && Application.isFocused)
             {
@@ -174,25 +179,8 @@ static partial class TargetAssistBridge
         }
     }
 
-    static PropertyInfo _managerProperty;
-
-    /// <summary>The game's entity manager (its static Instance property is looked up once: this is also asked every frame).</summary>
-    internal static ZEntityMgr Manager()
-    {
-        if (_managerProperty == null)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy;
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                var property = assembly.GetType("Panda.ZGame.ZEntityMgr")?.GetProperty("Instance", flags);
-                if (property == null) continue;
-                _managerProperty = property;
-                break;
-            }
-        }
-
-        return _managerProperty?.GetValue(null) as ZEntityMgr;
-    }
+    /// <summary>The game's entity manager (asked every frame and in the hooks).</summary>
+    internal static ZEntityMgr Manager() => ZEntityMgr.Instance;
 
     static object Instance(string typeName)
     {
@@ -519,13 +507,19 @@ return tostring(math.floor(v))
     /// The game chooses a target by itself with TargetComp.innerSelectTarget(text, number, flag): the call whose flag is true is its own choosing (every 0.3 s, and the one that picks a
     /// new target right after the target died); the calls made for a skill have the flag false and the game's lock and change keys call it with (null, 0, false) (measured with the
     /// development build). While the screen areas and "game's own target off" are on, the calls with the flag true are skipped (the function answers "no target chosen"), so the
-    /// game picks nothing by itself and this agent's own choices (and the keys and the skills) are the only ones. The hook is put in once, the first time the option is on,
-    /// and lets every call through while the option or the plugin is off.
+    /// game picks nothing by itself and this agent's own choices (and the keys and the skills) are the only ones. The hook is in only while the option (and the plugin) is on
+    /// and is taken out when it goes off.
     /// </summary>
-    static void PatchBlockAuto()
+    static void SetBlockAuto(bool on)
     {
-        if (_blockPatched) return;
-        _blockPatched = true;
+        if (on == _blockPatched) return;
+        _blockPatched = on;
+        if (!on)
+        {
+            UnpatchHooks("staroverlay.targetblockauto"); // TargetComp.innerSelectTarget is called for every entity: out while the option is off
+            return;
+        }
+
         try
         {
             var harmony = new Harmony("staroverlay.targetblockauto");
@@ -538,6 +532,18 @@ return tostring(math.floor(v))
     }
 
     static float _lockKeyAt = -100f;
+
+    static void UnpatchHooks(string id)
+    {
+        try
+        {
+            new Harmony(id).UnpatchSelf();
+        }
+        catch (Exception e)
+        {
+            Plugin.L.LogWarning("targeting: taking out " + id + " failed: " + e.Message);
+        }
+    }
 
     /// <summary>The game's lock key (Tab or the wheel click) is being handled: its own call of the choosing function that follows is the player's.</summary>
     static void BeforeLockKey() => _lockKeyAt = Time.realtimeSinceStartup;
@@ -557,13 +563,19 @@ return tostring(math.floor(v))
     static bool _lockKeyPatched;
 
     /// <summary>
-    /// The game's own lock key (the "고정" input, Tab or the wheel click by default) is handled by PlayerInputController.processLockTarget. The hook is put in once, the first time the
-    /// option is on, and does nothing while the option or the plugin is off.
+    /// The game's own lock key (the "고정" input, Tab or the wheel click by default) is handled by PlayerInputController.processLockTarget. The hook is in only while the
+    /// option (and the plugin) is on.
     /// </summary>
-    static void PatchLockKey()
+    static void SetLockKey(bool on)
     {
-        if (_lockKeyPatched) return;
-        _lockKeyPatched = true;
+        if (on == _lockKeyPatched) return;
+        _lockKeyPatched = on;
+        if (!on)
+        {
+            UnpatchHooks("staroverlay.targetlockkey");
+            return;
+        }
+
         try
         {
             var harmony = new Harmony("staroverlay.targetlockkey");
@@ -624,9 +636,8 @@ return tostring(math.floor(v))
     /// (<c>IsPress</c>), a skill of another slot was just used (<c>LastUsedSlotId</c> changed), or the game renews the end time of its addition weight of the current target
     /// (<c>additionalWeightEndTime_</c>, which it stops doing while the target is locked, so it alone cannot be relied on). The time of the last such moment is kept.
     /// </summary>
-    static void TrackAttack()
+    static void TrackAttack(PlayerEnt player)
     {
-        var player = Manager()?.PlayerEnt;
         if (player == null) return;
         var comp = player.TargetComp;
         var input = player.SkillInputComp?.SkillInputMgr;
@@ -657,9 +668,8 @@ return tostring(math.floor(v))
     /// Every frame while the switch on a kill is on: only the game's current target is looked at (one entity, no list). The frame it is gone (dead, or the game cleared it) the
     /// full look is made at once, so the next enemy is taken in that frame and not at the next periodic look; the periodic look still tries again when there was nobody to take.
     /// </summary>
-    static void WatchKill()
+    static void WatchKill(PlayerEnt player)
     {
-        var player = Manager()?.PlayerEnt;
         if (player == null) return;
         var current = ZBattleUtils.GetTarget(player);
         if (current != null && current.EntityState == EEntityState.ERunning)

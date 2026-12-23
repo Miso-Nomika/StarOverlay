@@ -190,11 +190,15 @@ internal sealed class ChatPanel
     static readonly Color PlusIdle = new(0.16f, 0.18f, 0.24f, 0.95f);
 
     /// <summary>The brim flashes red for a moment when a sticker could not be handed to the game (a send that worked shows nothing).</summary>
+    bool _failShown;
+
     void ShowSendResult()
     {
+        var failed = StickerSender.Result == 2 && Time.realtimeSinceStartup - StickerSender.ResultAt < 1.2f;
+        if (failed == _failShown) return; // the colour is written only when it changes
         var back = _plus.GetComponent<Image>();
         if (back == null) return;
-        var failed = StickerSender.Result == 2 && Time.realtimeSinceStartup - StickerSender.ResultAt < 1.2f;
+        _failShown = failed;
         back.color = failed ? new Color(0.7f, 0.2f, 0.2f, 0.95f) : PlusIdle;
     }
 

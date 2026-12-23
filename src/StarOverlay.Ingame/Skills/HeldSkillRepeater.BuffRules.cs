@@ -33,12 +33,66 @@ static partial class HeldSkillRepeater
         return rules;
     }
 
+    // A buff the server adds to the player is seen when it comes (a postfix of BuffComp.OnAddBuff, which only compares a pointer), so a rule by a buff that it meets is tried in that frame and not
+    // at the next try of the interval: the condition skill can still go out in the air (measured: 공중 반격 ended at the buff, the try 100 ms later was 0.3 m over the ground, where the game takes
+    // the press into its cache but plays it only after the landing).
+    static IntPtr _playerBuffs;      // the player's BuffComp, looked up once a second while a key with a rule by a buff is held
+    static float _playerBuffsAt = -10f;
+    static volatile bool _buffAdded; // a buff was added to the player since the last frame
+
+    static void AfterBuffAdded(BuffComp __instance)
+    {
+        if (_playerBuffs != IntPtr.Zero && __instance != null && __instance.Pointer == _playerBuffs) _buffAdded = true;
+    }
+
+    /// <summary>Every frame while a key repeats: whether a buff added to the player just now meets a rule by a buff of the held skill (it did not before). Reads the buffs only in a frame a buff came.</summary>
+    static bool BuffRuleJustMet(Hold top, float now)
+    {
+        if (!_buffRules) return false;
+        if (now - _playerBuffsAt >= 1f)
+        {
+            _playerBuffsAt = now;
+            try
+            {
+                _playerBuffs = Player()?.BuffComp?.Pointer ?? IntPtr.Zero;
+            }
+            catch (Exception)
+            {
+                _playerBuffs = IntPtr.Zero;
+            }
+        }
+
+        if (!_buffAdded) return false;
+        _buffAdded = false;
+        var met = false;
+        foreach (var rule in _rules)
+        {
+            if (rule.Buff <= 0 || (top.Skill > 0 && !rule.A.Contains(top.Skill))) continue;
+            var now2 = BuffStacks(rule.Buff) >= rule.Stacks;
+            if (now2 && !rule.Met) met = true;
+            rule.Met = now2;
+        }
+
+        return met;
+    }
+
     /// <summary>
     /// How many stacks of the buff (its table id) the player's own character has at this moment: 0 when it does not have it (or it cannot be read). Read from the game's own buff list of the character
     /// (BuffComp, the list the game keeps from the server's buff messages), so it is current at the very press; the stacks are the Layer of the buff entry (a buff without stacks counts as 1), and
     /// of several entries of the same buff the largest counts.
     /// </summary>
     static int BuffStacks(int buffId)
+    {
+        if (!_inTick) return ReadBuffStacks(buffId);
+        if (!BuffsOfTick.TryGetValue(buffId, out var stacks)) BuffsOfTick[buffId] = stacks = ReadBuffStacks(buffId);
+        return stacks;
+    }
+
+    // Inside one Tick the list of the buffs cannot change (the server's messages are handled elsewhere), so each buff is read once there, whatever the number of rules that ask for it
+    static bool _inTick;
+    static readonly Dictionary<int, int> BuffsOfTick = new();
+
+    static int ReadBuffStacks(int buffId)
     {
         var best = 0;
         try

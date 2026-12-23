@@ -91,6 +91,18 @@ static class GameImages
 
     static void Request(string key, string address, bool raw = false)
     {
+        try
+        {
+            Ask(key, address, raw);
+        }
+        catch (Exception)
+        {
+            Failed.Add(key); // a name of the game is gone (thrown at the call, outside the catch in Ask): no picture, but the window that wanted it is drawn
+        }
+    }
+
+    static void Ask(string key, string address, bool raw)
+    {
         if (!GameLua.Ready) return; // the game is still starting: asked again at the next draw
         try
         {

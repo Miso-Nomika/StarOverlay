@@ -360,11 +360,8 @@ public sealed class RepeatDto
 
     public int IntervalMs { get; set; } = DefaultInterval;
 
-    /// <summary>The pre-input: a repeat the game turned down is tried again at the next frame instead of one interval later.</summary>
+    /// <summary>The pre-input: a repeat the game turned down is tried again at the next frame instead of one interval later (for an interval and a frame after each input, so while the key is held).</summary>
     public bool Early { get; set; } = true;
-
-    /// <summary>How long (milliseconds) after each input of the repeat the pre-input tries again at every frame (every input starts it again).</summary>
-    public int EarlyMs { get; set; } = 500;
 
     /// <summary>The conditional rules of skills ("조건부 발동"), each "D:a1,a2": while the condition skill D shows in a slot and can be used, a press of one of the skills A goes out as D.</summary>
     public List<string> Rules { get; set; } = [];
@@ -403,6 +400,9 @@ public sealed class LayoutDto
 public sealed class WindowDto
 {
     public string Id { get; set; } = "";
+
+    /// <summary>True: the window is as in the snapshot before and only its id is sent (<see cref="ProtocolJson.Resolve"/>); null in a whole window.</summary>
+    public bool? Same { get; set; }
 
     public string Title { get; set; } = "";
 

@@ -59,6 +59,7 @@ static partial class TargetAssistBridge
     // the arguments of the choosing function (a text, a number, a flag): every distinct set once, with whether it came just after the game's lock or change key or just after a clear
     static void ProbeInner(object[] __args, bool __result)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         var now = Time.realtimeSinceStartup;
         var text = new StringBuilder();
         foreach (var arg in __args)
@@ -75,6 +76,7 @@ static partial class TargetAssistBridge
 
     static void ProbeCall(MethodBase __originalMethod)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         var now = Time.realtimeSinceStartup;
         var name = __originalMethod.Name;
         if (name == "innerSelectTarget" && now - _clearedAt > 1f) return;
@@ -89,6 +91,7 @@ static partial class TargetAssistBridge
     // the distances at which the game lets go of a lock, whether a ray from the player to it is blocked, whether the player attacks, how long ago this plugin set the target).
     static void ProbeLock(PlayerEnt player, ZEntity target, float now)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         var lockNow = PureEntityAttrPlayerTargetExtensions.GetAttrIsLock(player);
         var uuid = target == null ? 0L : target.Uuid;
         if (_lockWas && !lockNow && uuid != 0 && uuid == _lockUuid)
@@ -113,8 +116,18 @@ static partial class TargetAssistBridge
         _lockUuid = lockNow ? uuid : 0;
     }
 
+    /// <summary>Every frame (also while the plugin is off): the probes (innerSelectTarget and the others, called for every entity) are taken out in the frame the packet viewer or the plugin goes off; ProbeTick puts them in again.</summary>
+    static partial void ProbeWatch()
+    {
+        if (!_callsPatched || (_active && StickerCache.DevLogActive)) return;
+        _callsPatched = false;
+        UnpatchHooks("staroverlay.targetprobecalls");
+    }
+
     static partial void ProbeTick()
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written (ProbeWatch takes the probes out)
+
         if (!_lockChecked && _retargetUuid != 0 && Time.realtimeSinceStartup - _retargetAt >= 0.25f)
         {
             _lockChecked = true;
@@ -179,6 +192,12 @@ static partial class TargetAssistBridge
 
     static void Measure(Cost cost, Action action)
     {
+        if (!StickerCache.DevLogActive)
+        {
+            action(); // the packet viewer is off: no measuring
+            return;
+        }
+
         var bytes = GC.GetAllocatedBytesForCurrentThread();
         var watch = Stopwatch.StartNew();
         action();
@@ -194,6 +213,7 @@ static partial class TargetAssistBridge
 
     static partial void LogCost()
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         if (Time.realtimeSinceStartup < _nextCostLog) return;
         _nextCostLog = Time.realtimeSinceStartup + 5f;
         var text = Line("centre-fix", CostFix) + Line("ranges", CostRanges) + Line("report", CostReport);
@@ -211,6 +231,7 @@ static partial class TargetAssistBridge
     /// </summary>
     static partial void LogFlags(Enemy enemy, string name, long hp, long maxHp)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         if (Flagged.Count > 400) Flagged.Clear();
         if (!Flagged.Add(enemy.Uuid)) return;
         try
@@ -247,6 +268,7 @@ static partial class TargetAssistBridge
     /// <summary>Development build: when two listed enemies have the same name, their ids, the list of the game that holds each one and their distances are logged (once per change).</summary>
     static partial void LogSameNames(List<Enemy> shown, Dictionary<long, (string Name, int Level, long Hp, long MaxHp, long Break, long MaxBreak)> details)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         var manager = Manager();
         var text = new StringBuilder();
         foreach (var group in shown.Where(e => details.ContainsKey(e.Uuid)).GroupBy(e => details[e.Uuid].Name).Where(g => g.Count() > 1))
@@ -265,16 +287,19 @@ static partial class TargetAssistBridge
 
     static partial void DevScanned()
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         _scanned++;
     }
 
     static partial void DevScanReset()
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         _scanned = 0;
     }
 
     static partial void DevScanSum(int count)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         _scanSum += _scanned;
         _rangeSum += count;
         _scanCalls++;
@@ -282,11 +307,13 @@ static partial class TargetAssistBridge
 
     static partial void DevNameless(int monsterId, bool nameless)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         if (nameless) StickerCache.Diag($"target: monster {monsterId} has no name in the monster table: left out of the enemies{(char)10}");
     }
 
     static partial void DevVerify()
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         if (_verifyAt > 0f && Time.realtimeSinceStartup >= _verifyAt)
         {
             _verifyAt = 0f;
@@ -298,6 +325,7 @@ static partial class TargetAssistBridge
 
     static partial void DevRetarget(TargetComp comp, long uuid, bool locked)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         // what the game says right after the calls: what the lock call returned, the target it has now, and whether a ray from the player to it is blocked (the game cancels such a target)
         var player = Manager()?.PlayerEnt;
         var now = player == null ? null : ZBattleUtils.GetTarget(player);
@@ -331,6 +359,7 @@ static partial class TargetAssistBridge
 
     static partial void DevBlocked()
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         if (++_blocked % 25 == 1) StickerCache.Diag($"target: the game's own choice was skipped ({_blocked} so far)\n"); // development build only
     }
 
@@ -339,15 +368,21 @@ static partial class TargetAssistBridge
         harmony.Patch(AccessTools.Method(typeof(PlayerInputController), "processCancelLockTarget"), postfix: new HarmonyMethod(typeof(TargetAssistBridge), nameof(AfterCancelKey)));
     }
 
-    static void AfterCancelKey(InputActionEventArgs __0) => StickerCache.Diag($"target: game cancel-lock input (action {(__0 == null ? 0 : __0.ActionId)})\n");
+    static void AfterCancelKey(InputActionEventArgs __0)
+    {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
+        StickerCache.Diag($"target: game cancel-lock input (action {(__0 == null ? 0 : __0.ActionId)})\n");
+    }
 
     static partial void DevLockInput(InputActionEventArgs __0, ZEntity target, Enemy best)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         StickerCache.Diag($"target: game lock input (action {(__0 == null ? 0 : __0.ActionId)}): the game locked {target.Uuid}, nearest to the aim point {(best == null ? "none" : best.Uuid.ToString())}\n");
     }
 
     static partial void DevAttack(string by)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         var attacking = Time.realtimeSinceStartup - _lastAttack < _holdTime;
         if (attacking != _attackShown)
         {
@@ -358,6 +393,7 @@ static partial class TargetAssistBridge
 
     static partial void DevUnseen(long current, Enemy pick)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         StickerCache.Diag($"target: centre correction of an unseen target {current} -> {(pick == null ? "none (no enemy on the screen inside the detect distance)" : pick.Uuid + $" ({pick.Meters:0.0} m, {pick.Center:0} px)")}\n");
     }
 
@@ -366,6 +402,7 @@ static partial class TargetAssistBridge
     /// <summary>The centre correction's decision while resting, once each time the pair (target, nearest) or the outcome changes: why it did not switch.</summary>
     static partial void DevKept(Enemy now, Enemy best, int inDetect, int inRelease)
     {
+        if (StickerCache.DevLogActive == false) return; // the packet viewer is off: nothing is read or written
         string why;
         if (best == null) why = $"no enemy on the screen inside the detect distance ({inDetect} inside it, {inRelease} inside the release distance)";
         else if (best.Uuid == now.Uuid) why = "the target is the nearest";

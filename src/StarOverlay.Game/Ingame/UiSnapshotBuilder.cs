@@ -215,7 +215,7 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
             // the translation tool is one row: its status, the download button and the delete button belong together
             foreach (var setting in host.Settings.Where(s => s.PluginId == id && s.Key != ToolDeleteKey && Shown(host, s)))
             {
-                var row = ToSetting(setting);
+                var row = SettingRow(setting);
                 row.Level = LevelOf(host, setting);
                 window.Settings.Add(row);
             }
@@ -364,6 +364,22 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         Imagines = row.Imagines.Select(i => new ImagineDto { Name = i.Name, Tier = i.Tier, Icon = i.Icon }).ToList(),
         Actions = (row.Actions ?? []).Select(a => new RowActionDto { Label = a.Label, Key = a.Key, Color = a.Color, Icon = a.Icon }).ToList(),
     };
+
+    /// <summary>
+    /// The row of a setting. The two rows of the translation model look at its files on the disk (most of the time a snapshot took, ten times a second): while the settings window that
+    /// shows them is closed they are made once a second.
+    /// </summary>
+    SettingDto SettingRow(PluginSetting setting)
+    {
+        if (setting.Key is not (ToolDownloadKey or TranslationModelKey) || GpuMemory.Watching) return ToSetting(setting);
+        var now = Environment.TickCount64;
+        if (_modelRows.TryGetValue(setting.Key, out var made) && now - made.At < 1000) return made.Row;
+        var row = ToSetting(setting);
+        _modelRows[setting.Key] = (now, row);
+        return row;
+    }
+
+    readonly Dictionary<string, (long At, SettingDto Row)> _modelRows = new(StringComparer.Ordinal); // by the key of the setting (only the chat has these two)
 
     static SettingDto ToSetting(PluginSetting setting)
     {

@@ -19,7 +19,7 @@ static partial class HeldSkillRepeater
         public EInputActionEventType EventType;
         public float DownSince = -1f; // since when it is down without a hold (-1: it is not)
         public float NextTry;         // a stand-in press the game turned down is tried again only after this
-        public bool Blocked;          // a stand-in press fired a skill but made no hold: not again until the key is let go
+        public bool Blocked;          // a stand-in press fired a skill that is not switched on and made no hold: not again until the key is let go (a real key down fires it once too)
         public string Result = "";    // what was done at the last look (development log)
         public float LogAt;           // development log: one line every half second while the key is down without a hold
         public Bound[] Bindings = Array.Empty<Bound>(); // the keys the game's CURRENT key setting binds to the action (read again every second)
@@ -32,7 +32,7 @@ static partial class HeldSkillRepeater
         public bool Mouse;
         public KeyCode Key;   // the Unity key (a mouse button: Mouse0...)
         public int Vk;        // the Windows virtual key of the same key (0: unknown)
-        public int Modifier;  // the game's modifier of the binding (0: none, 1: Ctrl, else a key)
+        public int Modifier;  // the modifier key of the binding as a Unity key code (0: none, 306: left Ctrl)
     }
 
     const float UnhandledDelay = 0.2f;  // the key must be down without a hold this long before the press is made for the game
@@ -43,11 +43,13 @@ static partial class HeldSkillRepeater
     static int _keyIdsOk;
     static int _mouseIdsOk;
     static bool _wasFocused = true;
+    static bool _bindingsOff;    // the game's key setting cannot be read in this version of the game (a name it had is gone): not read again, only the game's own input is asked
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern short GetAsyncKeyState(int vKey);
     static bool _injecting;      // our stand-in press of a key the game did not handle runs now
     static bool _injectFired;    // ... and the game fired a skill in it
+    static int _injectSkill;     // ... which skill (0: not readable)
     static int _injectFailures;
     static PlayerInputController _gameController; // the game's input controller, as it was given to the last real key down
     static System.Reflection.MethodInfo _processPressed;
@@ -82,7 +84,7 @@ static partial class HeldSkillRepeater
         if (device != EInputDeviceType.Keyboard && device != EInputDeviceType.Mouse) return;
         var mouse = device == EInputDeviceType.Mouse;
         if ((mouse ? _mouseIdsOk : _keyIdsOk) != 0) return;
-        if (!ZInputManager.IsCreated) return;
+        if (_bindingsOff || !ZInputManager.IsCreated) return;
         ReadBindings(ZInputManager.Instance, action, watch, true);
         var any = false;
         var down = false;
@@ -127,11 +129,11 @@ static partial class HeldSkillRepeater
                             var id = single.ElementId;
                             Bound bound = null;
                             if (single.DeviceType == EInputDeviceType.Keyboard && id > 0 && id < (int)KeyCode.Mouse0)
-                                bound = new Bound { Key = (KeyCode)id, Vk = VirtualKey((KeyCode)id), Modifier = single.Modifier };
+                                bound = new Bound { Key = (KeyCode)id, Vk = VirtualKey((KeyCode)id), Modifier = single.ModifierElementId };
                             else if (single.DeviceType == EInputDeviceType.Mouse && id >= 0 && id <= 6)
-                                bound = new Bound { Mouse = true, Key = KeyCode.Mouse0 + id, Vk = id switch { 0 => 0x01, 1 => 0x02, 2 => 0x04, 3 => 0x05, 4 => 0x06, _ => 0 }, Modifier = single.Modifier };
+                                bound = new Bound { Mouse = true, Key = KeyCode.Mouse0 + id, Vk = id switch { 0 => 0x01, 1 => 0x02, 2 => 0x04, 3 => 0x05, 4 => 0x06, _ => 0 }, Modifier = single.ModifierElementId };
 #if DEV_TOOLS
-                            text += $"{(text.Length > 0 ? " " : "")}{single.DeviceType}:{id}{(single.Modifier != 0 ? "+mod" + single.Modifier : "")}";
+                            text += $"{(text.Length > 0 ? " " : "")}{single.DeviceType}:{id}{(single.ModifierElementId != 0 ? "+mod" + single.ModifierElementId : "")}";
 #endif
                             if (bound != null) bindings.Add(bound);
                         }
@@ -162,19 +164,19 @@ static partial class HeldSkillRepeater
     /// Whether a key the game's current setting binds to the action is physically down (with the modifier the binding needs; a binding without one does not count while Ctrl is down). Only for a
     /// device whose element ids were proved to be read rightly. Windows is asked as well as Unity: after the game window got the focus back, Unity does not know a key that went down before.
     /// </summary>
-    static bool PhysicalDown(KeyWatch watch)
+    static bool PhysicalDown(KeyWatch watch, bool anyKey = true)
     {
         if (watch.Bindings.Length == 0) return false;
         bool? ctrl = null;
         foreach (var bound in watch.Bindings)
         {
             if ((bound.Mouse ? _mouseIdsOk : _keyIdsOk) != 1) continue;
-            if (!KeyDown(bound.Key, bound.Vk)) continue;
+            if (!(anyKey && Input.GetKey(bound.Key)) && !AsyncDown(bound.Vk)) continue; // Unity knows of no key at all: only Windows is asked
             ctrl ??= KeyDown(KeyCode.LeftControl, 0xA2) || KeyDown(KeyCode.RightControl, 0xA3);
             var modifierOk = bound.Modifier switch
             {
                 0 => ctrl == false,
-                1 => ctrl == true,
+                (int)KeyCode.LeftControl or (int)KeyCode.RightControl => ctrl == true, // either Ctrl counts
                 _ => bound.Modifier < (int)KeyCode.Mouse0 && KeyDown((KeyCode)bound.Modifier, VirtualKey((KeyCode)bound.Modifier)),
             };
             if (modifierOk) return true;
@@ -226,7 +228,7 @@ static partial class HeldSkillRepeater
     static bool HasHold(int action)
     {
         foreach (var hold in Held)
-            if (hold.ActionId == action) return true;
+            if (hold.ActionId == action && !hold.Stale) return true; // a stale hold does not count: a fresh press is made for it
         return false;
     }
 
@@ -243,7 +245,7 @@ static partial class HeldSkillRepeater
         var focused = Application.isFocused;
         var focusBack = focused && !_wasFocused;
         _wasFocused = focused;
-        if (!_active || _skills.Count == 0 || _injectFailures >= MaxFailures || !focused || !ZInputManager.IsCreated)
+        if (!_active || _skills.Count == 0 || !focused || !ZInputManager.IsCreated)
         {
             foreach (var watch in AttackActions.Values) ResetWatch(watch);
             return;
@@ -267,7 +269,18 @@ static partial class HeldSkillRepeater
         {
             var action = pair.Key;
             var watch = pair.Value;
-            ReadBindings(input, action, watch); // the game's current key setting (a change in the settings is seen within a second)
+            if (!_bindingsOff && (anyKey || focusBack)) // with no key down nothing is asked with them, but for a key held since before the focus came back
+                try
+                {
+                    ReadBindings(input, action, watch); // the game's current key setting (a change in the settings is seen within a second)
+                }
+                catch (Exception e)
+                {
+                    // a name missing in this version of the game throws at the call, outside the catch in ReadBindings: without this the whole frame of the agent (messages, windows) would stop here
+                    _bindingsOff = true;
+                    Trouble("the key setting cannot be read: " + e.Message);
+                }
+
             var gameDown = false;
             if (anyKey)
                 try
@@ -279,7 +292,7 @@ static partial class HeldSkillRepeater
                 }
 
             // the game's input does not know a key that went down while the game was blocked or had no focus (it waits for a new key down): the keys its setting binds to the action are asked too
-            var physicalDown = !gameDown && PhysicalDown(watch);
+            var physicalDown = !gameDown && PhysicalDown(watch, anyKey);
             if (!gameDown && !physicalDown)
             {
                 ResetWatch(watch);
@@ -299,7 +312,7 @@ static partial class HeldSkillRepeater
             }
 
             if (pressed) watch.Result = "waiting for the next frame";
-            else if (watch.Blocked) watch.Result = "a skill went out without a hold: not again until the key is let go";
+            else if (watch.Blocked) watch.Result = "a skill that is not switched on went out without a hold: not again until the key is let go";
             else if (now - watch.DownSince >= UnhandledDelay && now >= watch.NextTry)
             {
                 watch.NextTry = now + UnhandledRetry;
@@ -373,6 +386,7 @@ static partial class HeldSkillRepeater
         string failed = null;
         _injecting = true;
         _injectFired = false;
+        _injectSkill = 0;
         try
         {
             _processPressed ??= AccessTools.Method(typeof(PlayerInputController), "processAttacksPressed");
@@ -383,7 +397,7 @@ static partial class HeldSkillRepeater
         catch (Exception e)
         {
             failed = (e.InnerException ?? e).Message;
-            if (++_injectFailures >= MaxFailures) Plugin.L.LogWarning("skill repeat: the press of a key the game did not handle failed: " + failed);
+            if (++_injectFailures >= MaxFailures) Trouble("the press of a key the game did not handle failed: " + failed); // tried again after UnhandledRetry: a lag or a scene change does not stop it for good
         }
         finally
         {
@@ -400,7 +414,9 @@ static partial class HeldSkillRepeater
             made = true;
         }
 
-        if (!made && _injectFired) watch.Blocked = true; // a skill went out but nothing holds: not again until the key is let go
+        // a skill went out but nothing holds (in a lag the game may not mark the key as pressed): a switched-on skill is pressed again every UnhandledRetry while the key is down, as a repeat would;
+        // one that is not switched on (or not readable) is not pressed again until the key is let go, so a skill the player did not choose is never repeated
+        if (!made && _injectFired && !(_injectSkill > 0 && _skills.Contains(_injectSkill))) watch.Blocked = true;
         if (failed != null) return "the press for the game failed: " + failed;
         var result = $"키가 눌려 있는데 게임이 누름을 처리하지 않아 대신 처리함 (칸 {slot}): hold {(made ? "made" : "not made")}, a skill was fired {_injectFired}{(watch.Blocked ? ", not tried again until the key is let go" : "")}";
         DevPressForGame(result, action, gameDown);

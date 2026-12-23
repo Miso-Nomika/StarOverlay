@@ -7,7 +7,7 @@ namespace StarOverlay.Ingame.Protocol;
 public static class Protocol
 {
     /// <summary>Raised when the message set changes in a way an older side cannot read.</summary>
-    public const int Version = 4; // 2: the plugin states are one "state" message, game operations are "call" / "call-result"; 3: chat lines come as "chat" messages (full, then only changes); 4: list rows may come as "rows" messages, rows leave out default values
+    public const int Version = 5; // 2: the plugin states are one "state" message, game operations are "call" / "call-result"; 3: chat lines come as "chat" messages (full, then only changes); 4: list rows may come as "rows" messages, rows leave out default values; 5: a window of a snapshot that did not change is sent by its id only
 
     /// <summary>Largest line either side accepts. A meter snapshot is small; a long 20-person raid record is a few MB.</summary>
     public const int MaxLineBytes = 8 * 1024 * 1024;
@@ -47,6 +47,25 @@ public static class ProtocolJson
 
     /// <summary>One window as text: two windows with the same text look the same.</summary>
     public static string WriteWindow(WindowDto window) => JsonSerializer.Serialize(window, Options);
+
+    /// <summary>A window that is as it was in the snapshot sent before (<see cref="WindowDto.Same"/>).</summary>
+    public static string WriteSame(string id) => "{\"id\":" + JsonSerializer.Serialize(id, Options) + ",\"same\":true}";
+
+    /// <summary>
+    /// The windows of a snapshot in its order, those sent by their id only taken from the snapshot before (the same objects). One that is not known is left out: a new agent
+    /// gets every window whole right after it connected.
+    /// </summary>
+    public static List<WindowDto> Resolve(List<WindowDto> windows, List<WindowDto>? before)
+    {
+        var whole = new List<WindowDto>(windows.Count);
+        foreach (var window in windows)
+        {
+            var known = window.Same == true ? before?.Find(w => w.Id == window.Id) : window;
+            if (known is not null) whole.Add(known);
+        }
+
+        return whole;
+    }
 
     /// <summary>One row as text: two rows with the same text look the same.</summary>
     public static string WriteRow(RowDto row) => JsonSerializer.Serialize(row, Options);

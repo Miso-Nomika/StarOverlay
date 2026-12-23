@@ -42,6 +42,8 @@ internal sealed class FormPanel
     readonly string _window;
     readonly GameObject _node;
     string _signature = "";
+    string _structure = "";                       // what decides the layout of the form drawn last (see Structure): only its values changed when it is the same
+    readonly List<Action> _updates = new();       // made with the form: each writes the current value of one part (a text, a colour, a bar) without drawing the form again
     string _formId = "";
     FormDto _form;
     string _open = ""; // the number box whose keypad is open (empty: none)
@@ -92,10 +94,39 @@ internal sealed class FormPanel
         if (signature != _signature)
         {
             _signature = signature;
-            Build(w, h);
+            // only values changed (a state, a price, the bar): the parts already there are written again; destroying and making the form again made it blink
+            if (_updates.Count > 0 && Structure(w, h) == _structure)
+                foreach (var update in _updates) update();
+            else Build(w, h);
         }
 
         return h;
+    }
+
+    /// <summary>
+    /// What decides which parts the form has and where they are: the size, the open keypad, the tabs, which lines are there, the lengths that set the widths of the note, the detail,
+    /// the count-down and the button's letters, the boxes and the rows with their keys. The rest (texts, colours, the bar, the values in the boxes, a switch's state) is written by <see cref="_updates"/>.
+    /// </summary>
+    string Structure(double w, double h)
+    {
+        var sb = new StringBuilder();
+        sb.Append((int)w).Append('x').Append((int)h).Append('|').Append(_open).Append('|').Append(_digits).Append('|')
+            .Append(string.Join(",", _form.Tabs)).Append('@').Append(_form.Tab).Append('|')
+            .Append(_form.Title.Length > 0).Append(_form.Note.Length).Append(',').Append(_form.State.Length > 0).Append(_form.Detail.Length).Append(',')
+            .Append(_form.Progress >= 0).Append(_form.ProgressText.Length > 0).Append('|').Append(_form.TimerEndsAtMs > 0).Append(_form.TimerLabel).Append('|').Append(_form.TimerNote).Append('|')
+            .Append(_form.RowsEmpty).Append('|').Append(_form.Action.Length).Append('|').Append(_form.RowHeight).Append(',').Append(_form.RowGap).Append(',').Append(_form.RowFont);
+        foreach (var field in _form.Fields) sb.Append('#').Append(field.Key).Append('=').Append(field.Label).Append(field.Locked ? "L" : "");
+        foreach (var row in _form.Rows)
+            sb.Append('~').Append(row.Key).Append('=').Append(row.Field).Append('=').Append(row.FieldLabel).Append('=').Append(row.Switch != 0).Append(TryColor(row.Mark, out _));
+        return sb.ToString();
+    }
+
+    /// <summary>The value of a number box as the form says now (a box or a list row's box).</summary>
+    string CurrentValue(string key)
+    {
+        var field = _form?.Fields.Find(f => f.Key == key);
+        if (field != null) return field.Value;
+        return _form?.Rows.Find(r => r.Field == key)?.FieldValue ?? "";
     }
 
     /// <summary>The count-down, every frame: the text changes once a second.</summary>
@@ -135,8 +166,16 @@ internal sealed class FormPanel
 
     void Clear()
     {
-        for (var i = _node.transform.childCount - 1; i >= 0; i--) UnityEngine.Object.Destroy(_node.transform.GetChild(i).gameObject);
-        _view = _content = null;
+        // the clipping box under the tabs is kept (a new one each time could draw its rows unclipped for a frame); what is in it and everything else goes
+        for (var i = _node.transform.childCount - 1; i >= 0; i--)
+        {
+            var child = _node.transform.GetChild(i).gameObject;
+            if (child != _view) UnityEngine.Object.Destroy(child);
+        }
+
+        if (_view != null)
+            for (var i = _view.transform.childCount - 1; i >= 0; i--) UnityEngine.Object.Destroy(_view.transform.GetChild(i).gameObject);
+        _content = null;
         _barTrack = _barThumb = null;
         _timer = null;
         _measure = null;
@@ -160,6 +199,8 @@ internal sealed class FormPanel
     void Build(double w, double h)
     {
         Clear();
+        _updates.Clear();
+        _structure = Structure(w, h);
         _padTop = -1;
         var top = 0.0;
         if (_form.Tabs.Count >= 2)
@@ -196,7 +237,11 @@ internal sealed class FormPanel
             if (_form.Action.Length > 0) rows.Add(("button", ButtonH, true));
         }
 
-        if (rows.Count == 0) return;
+        if (rows.Count == 0)
+        {
+            if (_view != null && _view.activeSelf) _view.SetActive(false); // nothing to show in it
+            return;
+        }
 
         // a form without a list (the sale) fits the window: everything but the keypad scales with the room, text and gaps too, down to MinScale (then it scrolls) and up to MaxScale
         // (and no larger than the width carries); the keypad is not counted, so opening it does not change the sizes (it moves what follows down and the part scrolls)
@@ -236,12 +281,16 @@ internal sealed class FormPanel
         _viewW = w;
         var cw = scrolls ? w - BarRoom : w; // a part that scrolls keeps a strip free for its bar
 
-        _view = UiKit.Viewport("FormView", _node.transform);
+        if (_view == null)
+        {
+            _view = UiKit.Viewport("FormView", _node.transform);
+            var catcher = _view.AddComponent<Image>();
+            catcher.color = new Color(0, 0, 0, 0.001f); // the wheel and a drag over empty room scroll too
+            catcher.raycastTarget = true;
+            UiKit.ScrollerPixels(_view, () => _rowH, Scrolled);
+        }
+        else if (!_view.activeSelf) _view.SetActive(true);
         UiKit.Place(_view, 0, top, w, _viewH);
-        var catcher = _view.AddComponent<Image>();
-        catcher.color = new Color(0, 0, 0, 0.001f); // the wheel and a drag over empty room scroll too
-        catcher.raycastTarget = true;
-        UiKit.ScrollerPixels(_view, () => _rowH, Scrolled);
         _content = UiKit.Node("FormContent", _view.transform);
         UiKit.Place(_content, 0, -_scroll, cw, Math.Max(_contentH, _viewH));
 
@@ -353,10 +402,12 @@ internal sealed class FormPanel
         var title = UiKit.Text("FormTitle", parent, (float)(15 * _scale), Color.white, TextAlignmentOptions.MidlineLeft);
         UiKit.Place(title.gameObject, 2, y, Math.Max(10, w - noteW - 6), h);
         title.text = _form.Tabs.Count < 2 ? _form.Title : "";
+        _updates.Add(() => UiKit.SetText(title, _form.Tabs.Count < 2 ? _form.Title : ""));
         if (noteW <= 0) return;
         var note = UiKit.Text("FormNote", parent, (float)(13 * _scale), Muted, TextAlignmentOptions.MidlineRight);
         UiKit.Place(note.gameObject, w - noteW - 2, y, noteW, h);
         note.text = _form.Note;
+        _updates.Add(() => UiKit.SetText(note, _form.Note));
     }
 
     void Fields(Transform parent, double y, double w, double h, bool withButton = false)
@@ -376,20 +427,22 @@ internal sealed class FormPanel
         for (var i = 0; i < count; i++)
         {
             var field = _form.Fields[i];
-            var box = NumberBox(parent, field.Key, field.Label, field.Value, field.Locked, i * (cw + between), y, cw, h, withButton ? 34 : 40);
+            var fieldKey = field.Key;
+            var box = NumberBox(parent, field.Key, field.Label, field.Value, field.Locked, i * (cw + between), y, cw, h, withButton ? 34 : 40, -1, () => _form.Fields.Find(f => f.Key == fieldKey)?.Value ?? "");
             box.name = "FormField_" + field.Key;
         }
     }
 
     /// <summary>A number box: its small name at the top left and the value (or a grey "입력") at the bottom right; pressing it opens the keypad unless it is locked.</summary>
-    GameObject NumberBox(Transform parent, string key, string caption, string value, bool locked, double x, double y, double w, double h, double oneLineBelow = 40, double captionW = -1)
+    GameObject NumberBox(Transform parent, string key, string caption, string value, bool locked, double x, double y, double w, double h, double oneLineBelow = 40, double captionW = -1, Func<string> current = null)
     {
+        current ??= () => CurrentValue(key); // the value the form says now (written again by an update, read again when the keypad opens)
         var label = UiKit.Button("Box_" + key, parent, "", Cell, () =>
         {
             if (locked) return;
             _open = key;
             _openLabel = caption;
-            _openValue = value;
+            _openValue = current(); // the value now (it may have been written again since the box was made)
             _digits = "";
             _reveal = true;
             Rebuild();
@@ -411,6 +464,13 @@ internal sealed class FormPanel
         text.fontSizeMin = 10f;
         text.fontSizeMax = text.fontSize;
         text.text = empty ? "입력" : value;
+        _updates.Add(() =>
+        {
+            var now = current();
+            UiKit.SetText(text, now.Length == 0 ? "입력" : now);
+            text.color = now.Length == 0 ? Muted : Color.white;
+            if (locked) text.alpha = 0.6f; // a new colour brings the alpha back to 1
+        });
         if (locked)
         {
             name.alpha = 0.6f;
@@ -424,16 +484,27 @@ internal sealed class FormPanel
     {
         var back = UiKit.Box("FormBar", parent, Cell);
         UiKit.Place(back.gameObject, 0, y, w, h);
-        var share = Math.Clamp(_form.Progress / 1000.0, 0, 1);
-        if (share > 0)
-        {
-            var fill = UiKit.Box("Fill", back.transform, TryColor(_form.ProgressColor, out var color) ? new Color(color.r, color.g, color.b, 0.55f) : Bar);
-            UiKit.Place(fill.gameObject, 0, 0, w * share, h);
-        }
-
+        Fill(back.transform, w, h);
         var text = UiKit.Text("Text", back.transform, (float)(13 * _scale), Color.white, TextAlignmentOptions.Center);
         UiKit.Stretch(text.gameObject, 6, 0, 6, 0);
         text.text = _form.ProgressText;
+        _updates.Add(() => UiKit.SetText(text, _form.ProgressText));
+    }
+
+    /// <summary>The filled part of a bar (as much of <paramref name="w"/> as the progress says, in its colour); written again by an update, hidden while it is empty.</summary>
+    void Fill(Transform back, double w, double h)
+    {
+        var fill = UiKit.Box("Fill", back, Bar);
+        void Show()
+        {
+            var share = _form.Progress >= 0 ? Math.Clamp(_form.Progress / 1000.0, 0, 1) : 0;
+            fill.color = TryColor(_form.ProgressColor, out var color) ? new Color(color.r, color.g, color.b, 0.55f) : Bar;
+            UiKit.Place(fill.gameObject, 0, 0, w * share, h);
+            if (fill.gameObject.activeSelf != share > 0) fill.gameObject.SetActive(share > 0);
+        }
+
+        Show();
+        _updates.Add(Show);
     }
 
     /// <summary>The count-down: its small grey name at the left, the time big in the middle and the grey note ("추정") at the right.</summary>
@@ -447,6 +518,7 @@ internal sealed class FormPanel
         UiKit.Place(_timer.gameObject, w * 0.25, y, w * 0.5, h);
         _timerSecond = long.MinValue;
         Tick();
+        _updates.Add(TimerAgain);
         if (_form.TimerNote.Length == 0) return;
         var note = UiKit.Text("TimerNote", parent, (float)(13 * _scale), Muted, TextAlignmentOptions.MidlineRight);
         UiKit.Place(note.gameObject, w * 0.75, y, w * 0.25 - 2, h);
@@ -484,6 +556,14 @@ internal sealed class FormPanel
             var label = UiKit.Button("Switch", back.transform, on ? "켜짐" : "꺼짐", on ? Start : KeyOff, () => Send("switch:" + key, ""));
             label.fontSize = (float)Math.Clamp(_rowFont - 1, 10, 18);
             label.color = on ? Color.white : Muted;
+            var plate = label.transform.parent.GetComponent<Image>();
+            _updates.Add(() =>
+            {
+                var now = _form.Rows.Find(r => r.Key == key)?.Switch == 1;
+                UiKit.SetText(label, now ? "켜짐" : "꺼짐");
+                label.color = now ? Color.white : Muted;
+                if (plate != null) plate.color = now ? Start : KeyOff;
+            });
             var sw = Math.Clamp(_rowH * 1.2, 46, 72);
             var sh = Math.Max(16, _rowH - Math.Clamp(_rowH * 0.36, 8, 20));
             UiKit.Place(label.transform.parent.gameObject, right - sw, (_rowH - sh) / 2, sw, sh);
@@ -504,7 +584,8 @@ internal sealed class FormPanel
             }
             else bw = Math.Max(Measure(label, Math.Clamp(bh * 0.26, 11, 16)), Measure(WidestLimit, Math.Clamp(bh * 0.4, 16, 30))) + 20;
             bw = Math.Min(bw, w * 0.45);
-            NumberBox(back.transform, row.Field, row.FieldLabel, row.FieldValue, false, right - bw, (_rowH - bh) / 2, bw, bh, 40, captionW);
+            var rowKey = row.Key;
+            NumberBox(back.transform, row.Field, row.FieldLabel, row.FieldValue, false, right - bw, (_rowH - bh) / 2, bw, bh, 40, captionW, () => _form.Rows.Find(r => r.Key == rowKey)?.FieldValue ?? "");
             right -= bw + 6;
         }
 
@@ -514,6 +595,11 @@ internal sealed class FormPanel
             var dot = UiKit.Box("Dot", back.transform, mark);
             dot.sprite = MarkArt.Dot;
             dot.preserveAspect = true;
+            var markKey = row.Key;
+            _updates.Add(() =>
+            {
+                if (TryColor(_form.Rows.Find(r => r.Key == markKey)?.Mark, out var now)) dot.color = now;
+            });
             var size = Math.Clamp(_rowFont * 0.72, 7, 18); // with the size of the name (the setting "글자 크기")
             UiKit.Place(dot.gameObject, x, (_rowH - size) / 2, size, size);
             x += size + 6;
@@ -522,6 +608,22 @@ internal sealed class FormPanel
         var name = UiKit.Text("Name", back.transform, (float)_rowFont, Color.white, TextAlignmentOptions.BottomLeft);
         UiKit.Place(name.gameObject, x, 3, Math.Max(10, right - x - 4), _rowH / 2 - 1);
         name.text = row.Name;
+        var line = UiKit.Text("Tags", back.transform, (float)Math.Max(9, _rowFont - 2), Color.white, TextAlignmentOptions.TopLeft);
+        UiKit.Place(line.gameObject, x, _rowH / 2 + 1, Math.Max(10, right - x - 4), _rowH / 2 - 3);
+        line.text = TagsText(row);
+        var nameKey = row.Key;
+        _updates.Add(() =>
+        {
+            var now = _form.Rows.Find(r => r.Key == nameKey);
+            if (now == null) return;
+            UiKit.SetText(name, now.Name);
+            UiKit.SetText(line, TagsText(now));
+        });
+    }
+
+    /// <summary>The small tags under a row's name: "label value" pairs, the value in its colour.</summary>
+    static string TagsText(FormRowDto row)
+    {
         var tags = new StringBuilder();
         foreach (var tag in row.Tags)
         {
@@ -530,9 +632,7 @@ internal sealed class FormPanel
             tags.Append(TryColor(tag.Color, out _) ? "<color=" + tag.Color + ">" + tag.Value + "</color>" : tag.Value);
         }
 
-        var line = UiKit.Text("Tags", back.transform, (float)Math.Max(9, _rowFont - 2), Color.white, TextAlignmentOptions.TopLeft);
-        UiKit.Place(line.gameObject, x, _rowH / 2 + 1, Math.Max(10, right - x - 4), _rowH / 2 - 3);
-        line.text = tags.ToString();
+        return tags.ToString();
     }
 
     void Empty(Transform parent, double y, double w, double h)
@@ -557,10 +657,16 @@ internal sealed class FormPanel
         state.fontSizeMin = 10f;
         state.fontSizeMax = (float)(14 * _scale);
         state.text = _form.State;
+        _updates.Add(() =>
+        {
+            dot.color = TryColor(_form.StateColor, out var now) ? now : Muted;
+            UiKit.SetText(state, _form.State);
+        });
         if (detailW <= 0) return;
         var detail = UiKit.Text("FormDetail", parent, (float)(13 * _scale), Muted, TextAlignmentOptions.MidlineRight);
         UiKit.Place(detail.gameObject, w - detailW - 2, y, detailW, h);
         detail.text = _form.Detail;
+        _updates.Add(() => UiKit.SetText(detail, _form.Detail));
     }
 
     void Button(Transform parent, double y, double w, double h, double x = 0, double bw = -1)
@@ -572,6 +678,12 @@ internal sealed class FormPanel
         label.fontSizeMin = 10f;
         label.fontSizeMax = label.fontSize;
         UiKit.Place(label.transform.parent.gameObject, x, y, bw, h);
+        var plate = label.transform.parent.GetComponent<Image>();
+        _updates.Add(() =>
+        {
+            UiKit.SetText(label, _form.Action);
+            if (plate != null) plate.color = _form.ActionStops ? Stop : Start;
+        });
     }
 
     /// <summary>The first line of a compact form: the coloured dot and the state (the grey detail after it), the note at the right (the title only when there are no tabs to say it).</summary>
@@ -579,31 +691,44 @@ internal sealed class FormPanel
     {
         var noteW = _form.Note.Length > 0 ? Math.Min(w * 0.45, 12 + _form.Note.Length * 8 * _scale) : 0;
         var x = 2.0;
-        var words = new StringBuilder();
+        Image dot = null;
         if (_form.State.Length > 0)
         {
             var ink = TryColor(_form.StateColor, out var color) ? color : Muted;
-            var dot = UiKit.Box("FormDot", parent, ink);
+            dot = UiKit.Box("FormDot", parent, ink);
             dot.sprite = MarkArt.Dot;
             dot.preserveAspect = true;
             var size = 10 * _scale;
             UiKit.Place(dot.gameObject, x, y + (h - size) / 2, size, size);
             x += size + 6;
-            words.Append(_form.State);
         }
-        else if (_form.Tabs.Count < 2) words.Append(_form.Title);
 
-        if (_form.Detail.Length > 0) words.Append(words.Length > 0 ? "  " : "").Append("<color=#9ea9bb>").Append(_form.Detail).Append("</color>");
         var state = UiKit.Text("FormState", parent, (float)(14 * _scale), Color.white, TextAlignmentOptions.MidlineLeft);
         UiKit.Place(state.gameObject, x, y, Math.Max(10, w - noteW - x - 4), h);
         state.enableAutoSizing = true;
         state.fontSizeMin = 10f;
         state.fontSizeMax = (float)(14 * _scale);
-        state.text = words.ToString();
+        state.text = StatusWords();
+        _updates.Add(() =>
+        {
+            if (dot != null) dot.color = TryColor(_form.StateColor, out var now) ? now : Muted;
+            UiKit.SetText(state, StatusWords());
+        });
         if (noteW <= 0) return;
         var note = UiKit.Text("FormNote", parent, (float)(13 * _scale), Muted, TextAlignmentOptions.MidlineRight);
         UiKit.Place(note.gameObject, w - noteW - 2, y, noteW, h);
         note.text = _form.Note;
+        _updates.Add(() => UiKit.SetText(note, _form.Note));
+    }
+
+    /// <summary>The words of a compact form's first line: the state (or the title when there are no tabs to say it), then the grey detail.</summary>
+    string StatusWords()
+    {
+        var words = new StringBuilder();
+        if (_form.State.Length > 0) words.Append(_form.State);
+        else if (_form.Tabs.Count < 2) words.Append(_form.Title);
+        if (_form.Detail.Length > 0) words.Append(words.Length > 0 ? "  " : "").Append("<color=#9ea9bb>").Append(_form.Detail).Append("</color>");
+        return words.ToString();
     }
 
     /// <summary>The bar of a compact form: what is sold at the left inside it, the count-down at the right ("남은 시간 42:13 · 추정").</summary>
@@ -611,13 +736,7 @@ internal sealed class FormPanel
     {
         var back = UiKit.Box("FormBar", parent, Cell);
         UiKit.Place(back.gameObject, 0, y, w, h);
-        var share = _form.Progress >= 0 ? Math.Clamp(_form.Progress / 1000.0, 0, 1) : 0;
-        if (share > 0)
-        {
-            var fill = UiKit.Box("Fill", back.transform, TryColor(_form.ProgressColor, out var color) ? new Color(color.r, color.g, color.b, 0.55f) : Bar);
-            UiKit.Place(fill.gameObject, 0, 0, w * share, h);
-        }
-
+        Fill(back.transform, w, h);
         var font = (float)(13 * _scale);
         var timed = _form.TimerEndsAtMs > 0;
         var timerW = timed ? Math.Min(w * 0.55, (_form.TimerLabel.Length + 9 + (_form.TimerNote.Length > 0 ? _form.TimerNote.Length + 3 : 0)) * font * 0.62 + 12) : 0;
@@ -629,6 +748,7 @@ internal sealed class FormPanel
             text.fontSizeMin = 9f;
             text.fontSizeMax = font;
             text.text = _form.ProgressText;
+            _updates.Add(() => UiKit.SetText(text, _form.ProgressText));
         }
 
         if (!timed) return;
@@ -639,6 +759,14 @@ internal sealed class FormPanel
         _timer.fontSizeMax = font;
         _timerLead = _form.TimerLabel.Length > 0 ? "<color=#c5cedb>" + _form.TimerLabel + "</color> " : "";
         _timerTail = _form.TimerNote.Length > 0 ? " <color=#9ea9bb>· " + _form.TimerNote + "</color>" : "";
+        _timerSecond = long.MinValue;
+        Tick();
+        _updates.Add(TimerAgain);
+    }
+
+    /// <summary>The end of the count-down may have moved: the time is written again now, not at the next second.</summary>
+    void TimerAgain()
+    {
         _timerSecond = long.MinValue;
         Tick();
     }

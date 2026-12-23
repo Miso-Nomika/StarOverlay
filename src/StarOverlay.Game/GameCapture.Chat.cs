@@ -71,13 +71,16 @@ public sealed partial class GameCapture
 
     readonly System.Collections.Concurrent.ConcurrentDictionary<uint, int> _historyCalls = new();
 
+#if DEV_TOOLS
     static int _chatTraceLines;
+#endif
 
-    /// <summary>Development builds only: one line per history request/answer in chat-diag.txt (at most 1000 lines per run).</summary>
+    /// <summary>Development builds only: one line per history request/answer in chat-diag.txt (at most 1000 lines per run), only while the packet viewer is on.</summary>
     [System.Diagnostics.Conditional("DEV_TOOLS")]
     static void TraceChat(string text)
     {
-        if (_chatTraceLines >= 1000) return;
+#if DEV_TOOLS // a release build has neither the calls nor the writer
+        if (!PacketDebug.Active || _chatTraceLines >= 1000) return; // the development logs are written only while the packet viewer is on
         _chatTraceLines++;
         try
         {
@@ -90,6 +93,7 @@ public sealed partial class GameCapture
         catch (Exception)
         {
         }
+#endif
     }
 
     /// <summary>The game asks for the chat history of a channel: remember which channel the answer will be about.</summary>

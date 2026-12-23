@@ -98,3 +98,5 @@ skill_aoyi_skill_icon_097
 skill_aoyi_skill_icon_098
 skill_aoyi_skill_icon_099
 skill_aoyi_skill_icon_100
+skill_aoyi_skill_icon_101
+skill_aoyi_skill_icon_102

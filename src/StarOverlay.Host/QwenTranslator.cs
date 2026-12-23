@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using StarOverlay.Core;
 using StarOverlay.Framework;
+using StarOverlay.Game.Ingame;
 
 namespace StarOverlay.Host;
 
@@ -65,6 +66,9 @@ internal static class QwenTranslator
         Queue.Enqueue(text);
     }
 
+    /// <summary>
+    /// The Host ends: its own llama-server goes with it, and one that nobody owns any more (its Host was killed). The server of another game's Host stays.
+    /// </summary>
     public static void Stop()
     {
         try
@@ -72,7 +76,7 @@ internal static class QwenTranslator
             if (!Gate.Wait(8000)) return;
             try
             {
-                StopListener();
+                StopListener(onlyOwnerless: true);
             }
             finally
             {
@@ -335,7 +339,8 @@ internal static class QwenTranslator
         }
     }
 
-    private static void StopListener()
+    /// <summary>Stops the own server, then whatever llama-server still listens on the port (<paramref name="onlyOwnerless"/>: only when the program that started it is gone).</summary>
+    private static void StopListener(bool onlyOwnerless = false)
     {
         var owned = _process;
         _process = null;
@@ -347,6 +352,7 @@ internal static class QwenTranslator
         {
             using var other = Process.GetProcessById(pid);
             if (!other.ProcessName.Contains("llama", StringComparison.OrdinalIgnoreCase)) return;
+            if (onlyOwnerless && !ProcessOwner.IsGone(other)) return;
             Release(other);
         }
         catch (Exception)

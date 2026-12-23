@@ -345,16 +345,18 @@ internal sealed partial class SettingsView
         for (var i = _body.transform.childCount - 1; i >= 0; i--)
         {
             var child = _body.transform.GetChild(i).gameObject;
-            if (_regions.ContainsValue(child)) child.SetActive(false); // kept; drawn again (and shown) only when this tab needs it
-            else UnityEngine.Object.Destroy(child);
+            if (!_regions.ContainsValue(child)) UnityEngine.Object.Destroy(child); // a region is kept (and stays on while this drawing uses it: switching its clipping off and on made the rows blink)
         }
 
+        _regionsUsed.Clear();
         var (_, _, width, height) = LayoutMath.ToReferencePixels(layout);
         var bw = Math.Max(10, width - Pad * 2);
         var bh = Math.Max(10, height - Header - 10);
         if (_tab == "settings") BuildSettings(dto, bw, bh);
         else if (_tab == "editor") BuildEditor(dto, bw, bh);
         else BuildRecords(bw, bh);
+        foreach (var pair in _regions)
+            if (pair.Value != null && pair.Value.activeSelf && !_regionsUsed.Contains(pair.Key)) pair.Value.SetActive(false); // not used by this drawing (another tab)
     }
 
     double _listW, _listH; // size of the settings list when it was last drawn
@@ -1174,6 +1176,7 @@ internal sealed partial class SettingsView
     /// <summary>A panel inside the body that scrolls with the mouse wheel.</summary>
     // The list areas live as long as the window: a redraw in the middle of a drag must not destroy the object being dragged.
     readonly Dictionary<string, GameObject> _regions = new();
+    readonly HashSet<string> _regionsUsed = new(); // the regions the drawing that runs now uses
     readonly Dictionary<string, Action<double>> _regionScroll = new();
 
     const double ListBarWidth = 3; // the thin bar at the right edge of every list that scrolls (as thin as the chat window's)
@@ -1255,7 +1258,8 @@ internal sealed partial class SettingsView
         for (var i = go.transform.childCount - 1; i >= 0; i--)
             UnityEngine.Object.Destroy(go.transform.GetChild(i).gameObject);
         UiKit.Place(go, x, y, w, h);
-        go.SetActive(true);
+        if (!go.activeSelf) go.SetActive(true);
+        _regionsUsed.Add(key);
         return go;
     }
     // ---- small builders

@@ -72,7 +72,13 @@ internal sealed class PipeLink
                 string line;
                 while ((line = reader.ReadLine()) != null)
                 {
+#if DEV_TOOLS
+                    var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
                     var message = ProtocolJson.Read(line);
+#if DEV_TOOLS
+                    Perf.Add(Perf.Slot.PipeRead, readStarted); // the pipe thread: reading the message (a snapshot is the largest)
+#endif
                     Received++;
                     if (message != null) _inbox.Enqueue(message);
                     else Unreadable++;

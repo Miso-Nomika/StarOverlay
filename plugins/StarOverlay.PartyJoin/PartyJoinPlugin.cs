@@ -5,7 +5,7 @@ namespace StarOverlay.PartyJoin;
 
 public sealed class PartyJoinPlugin : IPlugin
 {
-    public PluginInfo Info { get; } = new("party.join", "파티가입", "0.4.15");
+    public PluginInfo Info { get; } = new("party.join", "파티가입", "0.4.16");
 
     public void Load(IPluginContext context)
     {

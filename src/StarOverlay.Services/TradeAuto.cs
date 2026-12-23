@@ -740,14 +740,21 @@ public sealed class TradeSaleHints
     }
 }
 
-/// <summary>Development build only: %LOCALAPPDATA%\StarOverlay\trade-diag.txt gets what the game answered (a release build has neither the calls nor the writer).</summary>
+/// <summary>
+/// Development build only, and only while the packet viewer is on (<see cref="PacketDebug.Active"/>): %LOCALAPPDATA%\StarOverlay\trade-diag.txt gets what the game answered (a release build
+/// has neither the calls nor the writer).
+/// </summary>
 public static class TradeDiag
 {
+#if DEV_TOOLS
     private static int _lines;
+#endif
 
     [System.Diagnostics.Conditional("DEV_TOOLS")]
     public static void Write(string text)
     {
+#if DEV_TOOLS // the whole writer is in the development build only: a release dll carries no logging code (as StickerCache.Diag)
+        if (!PacketDebug.Active) return; // written only while the packet viewer is on (the sale and the buys go on the same either way)
         if (_lines >= 3000) return;
         _lines++;
         try
@@ -762,5 +769,6 @@ public static class TradeDiag
         {
             // a log that cannot be written must not disturb the sale
         }
+#endif
     }
 }

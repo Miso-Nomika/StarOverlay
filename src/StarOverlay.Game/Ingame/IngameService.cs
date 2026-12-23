@@ -29,7 +29,8 @@ public sealed class IngameService : IDisposable
     readonly CancellationTokenSource _stop = new();
     NamedPipeServerStream? _server;
     StreamWriter? _writer;
-    string _lastWindows = "";
+    readonly Dictionary<string, string> _sentWindows = new(StringComparer.Ordinal); // the JSON of each window as the agent has it (guarded by _state)
+    List<string> _sentOrder = [];
     int _rev;
     string _lastTickError = "";
     volatile bool _connected;
@@ -70,7 +71,7 @@ public sealed class IngameService : IDisposable
 
     /// <summary>Tells the agent which skills to repeat while held (also right after it connects).</summary>
     void SendRepeat() =>
-        Send(ProtocolJson.State(StateKey.Repeat, new RepeatDto { Active = SkillRepeat.Active, Skills = SkillRepeat.Skills.ToList(), IntervalMs = SkillRepeat.IntervalMs, Early = SkillRepeat.Early, EarlyMs = SkillRepeat.EarlyMs, Rules = SkillRepeat.Rules.ToList(), BuffRules = SkillRepeat.BuffRules.ToList() }));
+        Send(ProtocolJson.State(StateKey.Repeat, new RepeatDto { Active = SkillRepeat.Active, Skills = SkillRepeat.Skills.ToList(), IntervalMs = SkillRepeat.IntervalMs, Early = SkillRepeat.Early, Rules = SkillRepeat.Rules.ToList(), BuffRules = SkillRepeat.BuffRules.ToList() }));
 
     /// <summary>Tells the agent whether the targeting plugin is on and its key (also right after it connects).</summary>
     void SendTarget() =>
@@ -222,7 +223,12 @@ public sealed class IngameService : IDisposable
 #if DEV_TOOLS
         SendDevLog();
 #endif
-        lock (_state) _lastWindows = ""; // the new client gets everything again
+        lock (_state)
+        {
+            _sentWindows.Clear(); // the new client gets everything again
+            _sentOrder = [];
+        }
+
         _chat.Reset(); // the chat lines too, whole
         _feeds.Reset(); // and the rows of the lists sent by changes
         _connected = true;
@@ -308,16 +314,43 @@ public sealed class IngameService : IDisposable
     /// </summary>
     public bool PushSnapshot()
     {
+#if DEV_TOOLS
+        var t = HostPerf.Now(); // development build with the packet viewer on: what the snapshot costs (perf-host-diag.txt)
+#endif
         var chats = new List<ChatSource>();
         var feeds = new List<RowSource>();
         var windows = _builder.Build(chats, feeds);
-        var json = ProtocolJson.WriteWindows(windows);
+#if DEV_TOOLS
+        HostPerf.Add("build", t);
+        t = HostPerf.Now();
+#endif
+        var order = windows.ConvertAll(window => window.Id);
+        var texts = windows.ConvertAll(ProtocolJson.WriteWindow);
+#if DEV_TOOLS
+        HostPerf.Add("compare-json", t);
+        t = HostPerf.Now();
+#endif
         var sent = false;
         lock (_state)
         {
-            if (_dirty || json != _lastWindows)
+            // only the windows that changed are sent whole, the others by their id: the game reads and draws only those
+            var changed = !order.SequenceEqual(_sentOrder);
+            for (var i = 0; i < texts.Count; i++)
             {
-                _lastWindows = json;
+                if (_sentWindows.TryGetValue(order[i], out var before) && before == texts[i])
+                {
+                    texts[i] = ProtocolJson.WriteSame(order[i]);
+                    continue;
+                }
+
+                _sentWindows[order[i]] = texts[i];
+                changed = true;
+            }
+
+            if (_dirty || changed)
+            {
+                foreach (var gone in _sentOrder.Except(order).ToList()) _sentWindows.Remove(gone); // the agent forgets it too
+                _sentOrder = order;
                 _dirty = false;
                 _rev++;
                 sent = true;
@@ -326,31 +359,52 @@ public sealed class IngameService : IDisposable
 
         if (sent)
         {
-            Send(new Envelope { T = MessageType.Ui, V = Protocol.Version, Rev = _rev, Windows = windows });
+            WriteLine(UiLine(_rev, "[" + string.Join(",", texts) + "]")); // built from the JSON already written to compare
             SnapshotsSent++;
         }
 
+#if DEV_TOOLS
+        HostPerf.Add("send-snapshot", t);
+        t = HostPerf.Now();
+#endif
         foreach (var chat in _chat.Changes(chats))
         {
             Send(new Envelope { T = MessageType.Chat, V = Protocol.Version, Chat = chat });
             ChatMessagesSent++;
         }
 
+#if DEV_TOOLS
+        HostPerf.Add("chat", t);
+        t = HostPerf.Now();
+#endif
         foreach (var rows in _feeds.Changes(feeds))
         {
             Send(new Envelope { T = MessageType.Rows, V = Protocol.Version, Rows = rows });
             RowMessagesSent++;
         }
 
+#if DEV_TOOLS
+        HostPerf.Add("rows", t);
+        HostPerf.Tick();
+#endif
         return sent;
     }
 
     /// <summary>The snapshot as it would be sent now (tests).</summary>
     public List<WindowDto> CurrentWindows() => _builder.Build();
 
-    public void Send(Envelope message)
+    public void Send(Envelope message) => WriteLine(ProtocolJson.Write(message));
+
+    /// <summary>The "ui" message of a snapshot whose windows are already written (<see cref="ProtocolJson.WriteWindows"/>). Public for tests.</summary>
+    public static string UiLine(int rev, string windowsJson) =>
+        string.Concat("{\"t\":\"", MessageType.Ui, "\",\"v\":", Protocol.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ",\"rev\":", rev.ToString(System.Globalization.CultureInfo.InvariantCulture), ",\"windows\":", windowsJson, "}");
+
+    void WriteLine(string line)
     {
-        var line = ProtocolJson.Write(message);
+#if DEV_TOOLS
+        HostPerf.Sent(line);
+#endif
         lock (_write)
         {
             _writer?.WriteLine(line);

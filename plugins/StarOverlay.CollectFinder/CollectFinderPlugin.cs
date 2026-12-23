@@ -66,7 +66,7 @@ public sealed class CollectFinderPlugin : IPlugin
     private long _failureAt;
     private CancellationTokenSource? _stop;
 
-    public PluginInfo Info { get; } = new("collect.finder", "수집품", "0.4.15");
+    public PluginInfo Info { get; } = new("collect.finder", "수집품", "0.4.16");
 
     public void Load(IPluginContext context)
     {
@@ -133,7 +133,7 @@ public sealed class CollectFinderPlugin : IPlugin
             }
             catch (Exception e)
             {
-                CollectDiag.Write("loop error: " + e.Message);
+                if (CollectDiag.On) CollectDiag.Write("loop error: " + e.Message);
                 try { await Task.Delay(5000, stop); } catch (OperationCanceledException) { return; }
             }
         }
@@ -173,7 +173,7 @@ public sealed class CollectFinderPlugin : IPlugin
             _eventUids = string.Join(",", map.Entries.Where(e => e.Kind == CollectItem.Event).Select(e => e.Uid.ToString(CultureInfo.InvariantCulture)));
             _order.Reset();
             changed = true;
-            CollectDiag.Write($"map {map.Scene} char {map.CharId}: {map.Entries.Count} items, {map.Read.Count} read (look {look.Ms:0.000} ms)");
+            if (CollectDiag.On) CollectDiag.Write($"map {map.Scene} char {map.CharId}: {map.Entries.Count} items, {map.Read.Count} read (look {look.Ms:0.000} ms)");
             _statesRead.NewMap(); // the states are read for the new map
             _availRead.NewMap();
         }
@@ -191,7 +191,7 @@ public sealed class CollectFinderPlugin : IPlugin
             _statesRead.Done(look.States, opened is not null, _clock.ElapsedMilliseconds);
             if (!SameSet(opened, _map.Opened)) changed = true;
             _map = _map with { Opened = opened };
-            CollectDiag.Write($"states {look.States}: {(opened is null ? "not known" : opened.Count + " opened")}");
+            if (CollectDiag.On) CollectDiag.Write($"states {look.States}: {(opened is null ? "not known" : opened.Count + " opened")}");
         }
 
         if (_eventUids.Length > 0 && _availRead.Due(_clock.ElapsedMilliseconds))
@@ -206,7 +206,7 @@ public sealed class CollectFinderPlugin : IPlugin
                 _map = _map with { Avail = avail };
             }
 
-            CollectDiag.Write($"avail: {(avail is null ? "not read (" + availAnswer.Result + ")" : avail.Count(pair => pair.Value > 0) + " would be made, " + avail.Count(pair => pair.Value < 0) + " not, " + avail.Count(pair => pair.Value == 0) + " set off only or not told" + ErrorOf(availAnswer.Result))}");
+            if (CollectDiag.On) CollectDiag.Write($"avail: {(avail is null ? "not read (" + availAnswer.Result + ")" : avail.Count(pair => pair.Value > 0) + " would be made, " + avail.Count(pair => pair.Value < 0) + " not, " + avail.Count(pair => pair.Value == 0) + " set off only or not told" + ErrorOf(availAnswer.Result))}");
         }
 
         var now = _clock.ElapsedMilliseconds;
@@ -221,7 +221,7 @@ public sealed class CollectFinderPlugin : IPlugin
             }
 
             _books.Done(read, now);
-            CollectDiag.Write($"books read after pick-up of {_books.Uid}: {(read is null ? "failed" : read.Contains(_books.Uid) ? "in the handbook" : "not in the handbook yet")} ({read?.Count ?? 0} read), {(_books.Active ? "once more later" : "done")}");
+            if (CollectDiag.On) CollectDiag.Write($"books read after pick-up of {_books.Uid}: {(read is null ? "failed" : read.Contains(_books.Uid) ? "in the handbook" : "not in the handbook yet")} ({read?.Count ?? 0} read), {(_books.Active ? "once more later" : "done")}");
         }
 
         var shown = ReadShown();
@@ -232,12 +232,12 @@ public sealed class CollectFinderPlugin : IPlugin
         if (!rebuild && !auto) return wait; // the player stood still and the game sent the same: the list stays, nothing is put together
         var snapshot = CollectSnapshot.Compose(_map, look);
 #if DEV_TOOLS
-        var made = string.Join(",", snapshot.Items.Where(item => item.IsEvent && item.Spawned).Select(item => $"{item.Uid}({item.ConfigId}{(item.Opened ? " opened" : "")})"));
+        var made = CollectDiag.On ? string.Join(",", snapshot.Items.Where(item => item.IsEvent && item.Spawned).Select(item => $"{item.Uid}({item.ConfigId}{(item.Opened ? " opened" : "")})")) : "-";
         if (made != _eventsMade)
         {
             // when one comes or goes: how far it is (the distance the game makes them at) and the nearest not made
             _eventsMade = made;
-            CollectDiag.Write("events made by the game: " + (made.Length == 0 ? "none" : made)
+            if (made != "-") CollectDiag.Write("events made by the game: " + (made.Length == 0 ? "none" : made)
                 + " | made at " + string.Join(",", snapshot.Items.Where(item => item.IsEvent && item.Spawned).Select(item => $"{item.Uid}:{snapshot.Distance(item):0}m"))
                 + " | made, rule says not " + string.Join(",", snapshot.Items.Where(item => item.IsEvent && item.Spawned && item.Avail <= 0).Select(item => $"{item.Uid}:{item.Avail}")));
         }
@@ -247,7 +247,7 @@ public sealed class CollectFinderPlugin : IPlugin
         if (open is not null)
         {
             var item = open.Item;
-            CollectDiag.Write($"auto open {item.Uid} ({item.Name}) {(open.Send ? "request" : "button")} at {snapshot.Distance(item):0.00} m, height {item.Y - snapshot.Y:0.0} m, try {_auto.TriesOf(item.Uid)}");
+            if (CollectDiag.On) CollectDiag.Write($"auto open {item.Uid} ({item.Name}) {(open.Send ? "request" : "button")} at {snapshot.Distance(item):0.00} m, height {item.Y - snapshot.Y:0.0} m, try {_auto.TriesOf(item.Uid)}");
             await Open(open, snapshot.Scene);
         }
 
@@ -296,7 +296,7 @@ public sealed class CollectFinderPlugin : IPlugin
         var id = uid.ToString(CultureInfo.InvariantCulture);
         var answer = await game.Run(CollectScripts.Open, id + "|" + item.Template.ToString(CultureInfo.InvariantCulture) + "|" + (open.Send ? "send" : "press"));
         var result = answer.Ok ? answer.Result : "error|" + answer.Result;
-        CollectDiag.Write($"auto open {uid}: {result}");
+        if (CollectDiag.On) CollectDiag.Write($"auto open {uid}: {result}");
         var reply = OpenAnswer.Unknown;
         if (result == "sent")
         {
@@ -310,7 +310,7 @@ public sealed class CollectFinderPlugin : IPlugin
             }
 
             reply = AutoOpener.Classify(text);
-            CollectDiag.Write($"auto open {uid}: server {text} -> {reply}");
+            if (CollectDiag.On) CollectDiag.Write($"auto open {uid}: server {text} -> {reply}");
         }
 
         lock (_gate)
@@ -379,18 +379,43 @@ public sealed class CollectFinderPlugin : IPlugin
     }
 }
 
-/// <summary>Development build only: %LOCALAPPDATA%\StarOverlay\collect-diag.txt gets what the plugin saw and what the game answered to a press.</summary>
+/// <summary>
+/// Development build only, and only while the packet viewer is on (PacketDebug.Active, as the other development logs): %LOCALAPPDATA%\StarOverlay\collect-diag.txt gets
+/// what the plugin saw and what the game answered to a press. The callers ask <see cref="On"/> first, so nothing is put together for it while it is off.
+/// </summary>
 internal static class CollectDiag
 {
 #if DEV_TOOLS
     private static int _lines;
+    private static Func<bool>? _active;
 #endif
+
+    /// <summary>Whether the log is written now: a development build with the packet viewer on.</summary>
+    internal static bool On
+    {
+        get
+        {
+#if DEV_TOOLS
+            // the plugin is not built against the service: its PacketDebug.Active (development builds only) is found once in the app's own load context
+            if (_active is null)
+            {
+                var getter = System.Runtime.Loader.AssemblyLoadContext.Default.Assemblies.FirstOrDefault(a => a.GetName().Name == "StarOverlay.Services")
+                    ?.GetType("StarOverlay.Framework.PacketDebug")?.GetProperty("Active")?.GetMethod;
+                _active = getter is null ? () => false : getter.CreateDelegate<Func<bool>>();
+            }
+
+            return _active();
+#else
+            return false;
+#endif
+        }
+    }
 
     [System.Diagnostics.Conditional("DEV_TOOLS")]
     internal static void Write(string text)
     {
 #if DEV_TOOLS
-        if (_lines >= 2000) return;
+        if (!On || _lines >= 2000) return;
         _lines++;
         try
         {

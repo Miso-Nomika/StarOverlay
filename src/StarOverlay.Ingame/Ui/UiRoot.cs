@@ -42,21 +42,32 @@ internal sealed class UiRoot
     /// <summary>Shows or hides every window of ours at once (the whole canvas): they are drawn only while the game shows its chat input bar.</summary>
     public void SetVisible(bool visible)
     {
+        // the chat's "항상 표시": its canvas stays shown (over the game's full screens) while the others are hidden
+        // only in the world (after the main screen was up): the login, server and character screens are left exactly as with the option off
+        var alone = !visible && ChatCanvas != null && GameChatUi.InWorld() && _last.Exists(w => w.Id == "chat" && w.Settings.Exists(s => s.Key == "always-show" && s.Value == "true"));
+        if (alone != _chatAlone) GameChatInput.SetAlone(alone); // only when it changes: the game's chat input comes over the full screen with ours
+        _chatAlone = alone;
+        _visible = visible;
+        if (_chatAlone && !ChatCanvas.enabled) ChatCanvas.enabled = true;
         // hidden by a group (alpha 0, no clicks), never by switching the canvas object off and on: the game walks through the canvases it
         // finds and switches them as it likes, and a canvas that is off at that moment is not brought back by it
         foreach (var group in new[] { _group, _chatGroup, _windowsGroup, _settingsGroup })
         {
             if (group == null) continue;
-            group.alpha = visible ? 1f : 0f;
-            group.blocksRaycasts = visible;
-            group.interactable = visible;
+            var on = visible || (_chatAlone && group == _chatGroup);
+            group.alpha = on ? 1f : 0f;
+            group.blocksRaycasts = on;
+            group.interactable = on;
         }
 
         if (!visible) _wasVisible = false;
         else if (_canvasObject != null && (!_wasVisible || Time.realtimeSinceStartup >= _nextWatch)) KeepOnTop();
     }
 
+    bool _visible;
     bool _wasVisible;
+    bool _chatAlone;
+
     CanvasGroup _group;
     float _nextWatch;
 
@@ -75,6 +86,9 @@ internal sealed class UiRoot
             if (WindowsCanvas != null && !WindowsCanvas.enabled) WindowsCanvas.enabled = true;
             if (SettingsCanvas != null && !SettingsCanvas.enabled) SettingsCanvas.enabled = true;
 
+            // the search for the highest canvas of the game (every canvas is looked at) is only for the overlay canvas, and nothing is drawn on that one any more once the three
+            // camera canvases are there: those have a fixed order between the game's layers
+            if (ChatCanvas != null && WindowsCanvas != null && SettingsCanvas != null) return;
             var top = 0;
             foreach (var other in UnityEngine.Object.FindObjectsOfType<Canvas>())
                 if (other != null && other != Canvas && other != ChatCanvas && other != WindowsCanvas && other != SettingsCanvas && other.isRootCanvas && other.enabled && other.sortingOrder > top) top = other.sortingOrder;
@@ -102,6 +116,7 @@ internal sealed class UiRoot
     // the overlay canvas.
     const int ChatOrder = 590;
     const int ChatOrderTabOpen = 299;
+    const int ChatOrderAlone = 2700; // "항상 표시" while the game shows a full screen (loading, bag): over it, under the item card (2710) a click in the chat opens
     // All the other windows (meter, tracker, party join, settings, the system window, notes) are drawn by the same camera on a canvas of their own,
     // just over the chat, while the chat alone goes under the main layer when the channel tab is open (the other windows keep their place, and
     // their clicks, meanwhile).
@@ -163,6 +178,7 @@ internal sealed class UiRoot
     /// <summary>Makes the camera canvases (the chat's and the other windows') as soon as the game's root canvas (and its camera) exists; keeps them on that camera.</summary>
     void EnsureChatCanvas()
     {
+        if (_gameCamera != null) return; // the usual case, every frame: our canvases are made and the game's camera they use is still there
         if (ChatCanvas != null && ChatCanvas.worldCamera != null && WindowsCanvas != null && WindowsCanvas.worldCamera != null && SettingsCanvas != null && SettingsCanvas.worldCamera != null) return;
         if (Time.realtimeSinceStartup < _nextChatSearch) return;
         _nextChatSearch = Time.realtimeSinceStartup + 0.5f;
@@ -192,6 +208,8 @@ internal sealed class UiRoot
                     _settingsObject.layer = game.gameObject.layer;
                 }
 
+                _gameCamera = game.worldCamera;
+                _moveWindows = true;
                 foreach (var ours in new[] { ChatCanvas, WindowsCanvas, SettingsCanvas })
                 {
                     ours.renderMode = RenderMode.ScreenSpaceCamera;
@@ -208,6 +226,9 @@ internal sealed class UiRoot
             Plugin.L.LogWarning("chat canvas: " + e.Message);
         }
     }
+
+    Camera _gameCamera;  // the game's camera our three canvases use (null until it is known, and again when the game destroys it)
+    bool _moveWindows;   // the camera canvases came: what was made before them moves there
 
     static GameObject MakeCanvas(string name, int order, out Canvas canvas, out CanvasGroup group)
     {
@@ -367,19 +388,14 @@ internal sealed class UiRoot
         }
 
         foreach (var view in _settings.Values) view.Tick();
-        foreach (var window in _windows.Values) window.Tick();
+        foreach (var pair in _windows) pair.Value.Tick(_visible || (_chatAlone && pair.Key == "chat"));
         if (_tip != null && _tip.activeSelf && (_tipOwner == null || !_tipOwner.activeInHierarchy)) _tip.SetActive(false); // the icon went away while hovered
-        if (Canvas != null) Scale = Math.Max(0.1f, Canvas.scaleFactor);
         EnsureChatCanvas();
-        WindowView chat = null;
-        if (ChatCanvas != null && _windows.TryGetValue("chat", out chat)) chat.MoveTo(ChatCanvas.transform); // the camera canvas came after the window
-        if (WindowsCanvas != null)
+        _windows.TryGetValue("chat", out var chat);
+        if (_moveWindows) // the camera canvases came after these were made; what is made later is made on them
         {
-            foreach (var pair in _windows) if (pair.Key != "chat") pair.Value.MoveTo(WindowsCanvas.transform);
-        }
-
-        if (SettingsCanvas != null)
-        {
+            _moveWindows = false;
+            foreach (var pair in _windows) pair.Value.MoveTo(pair.Key == "chat" ? ChatCanvas.transform : WindowsCanvas.transform);
             foreach (var view in _settings.Values) view.MoveTo(SettingsCanvas.transform);
             if (_tip != null && _tip.transform.parent != SettingsCanvas.transform) // the notes are over the settings windows too
             {
@@ -389,13 +405,19 @@ internal sealed class UiRoot
         }
 
         if (chat == null) _tabOpen = false; // no chat window of ours (the chat plugin is off): the game's chat is not looked at
-        else if (ChatCanvas != null && Time.realtimeSinceStartup >= _nextTabCheck)
+        var now = Time.realtimeSinceStartup;
+        if (now >= _nextTabCheck)
         {
-            _nextTabCheck = Time.realtimeSinceStartup + 0.1f;
-            _tabOpen = GameChatUi.ChannelTabOpen();
-            var order = _tabOpen ? ChatOrderTabOpen : ChatOrder;
-            if (ChatCanvas.sortingOrder != order) ChatCanvas.sortingOrder = order;
+            _nextTabCheck = now + 0.1f;
+            if (Canvas != null) Scale = Math.Max(0.1f, Canvas.scaleFactor);
+            if (chat != null && ChatCanvas != null)
+            {
+                _tabOpen = GameChatUi.ChannelTabOpen();
+                var order = _chatAlone ? ChatOrderAlone : _tabOpen ? ChatOrderTabOpen : ChatOrder;
+                if (ChatCanvas.sortingOrder != order) ChatCanvas.sortingOrder = order;
+            }
         }
+
         if (_tabOpen && chat != null && ChatCanvas != null) CloseTabOnChatClick(chat);
 
         DropKeyboardFocus();
@@ -410,15 +432,30 @@ internal sealed class UiRoot
     {
         var system = UnityEngine.EventSystems.EventSystem.current;
         var selected = system != null ? system.currentSelectedGameObject : null;
-        if (selected != null && Canvas != null && (selected.transform.IsChildOf(Canvas.transform) || (ChatCanvas != null && selected.transform.IsChildOf(ChatCanvas.transform)) || (WindowsCanvas != null && selected.transform.IsChildOf(WindowsCanvas.transform)) || (SettingsCanvas != null && selected.transform.IsChildOf(SettingsCanvas.transform))))
+        GameChatInput.SelectionSeen(selected);
+        if (selected == null)
+        {
+            _notOurs = IntPtr.Zero;
+            return;
+        }
+
+        if (selected.Pointer == _notOurs) return; // looked at when it was selected (e.g. the game's own input line): it stays the game's
+        _notOurs = selected.Pointer;
+        if (Canvas != null && (selected.transform.IsChildOf(Canvas.transform) || (ChatCanvas != null && selected.transform.IsChildOf(ChatCanvas.transform)) || (WindowsCanvas != null && selected.transform.IsChildOf(WindowsCanvas.transform)) || (SettingsCanvas != null && selected.transform.IsChildOf(SettingsCanvas.transform))))
+        {
+            _notOurs = IntPtr.Zero;
             system.SetSelectedGameObject(null);
+        }
     }
+
+    IntPtr _notOurs; // the selected object that was found not to be ours
 
     /// <summary>Whether the window of a plugin is drawn now: in the last snapshot (a window switched to "숨김" is not sent) and not folded.</summary>
     public bool WindowShown(string id) => _last != null && _last.Exists(w => w.Id == id && !(w.Layout?.Collapsed ?? false));
 
     /// <summary>Applies a full snapshot: creates, updates and removes windows. One window failing three times is turned off.</summary>
-    public void Apply(List<WindowDto> windows)
+    /// <param name="fromSnapshot">True: only the windows the service sent anew are drawn; false: all are drawn again (a picture arrived, a settings window opened).</param>
+    public void Apply(List<WindowDto> windows, bool fromSnapshot = false)
     {
         Ensure();
         EnsureChatCanvas();
@@ -434,7 +471,7 @@ internal sealed class UiRoot
             {
                 if (!_windows.TryGetValue(dto.Id, out var view))
                     _windows[dto.Id] = view = new WindowView(this, dto.Id);
-                view.Apply(dto);
+                view.Apply(dto, fromSnapshot);
             }
             catch (Exception e)
             {

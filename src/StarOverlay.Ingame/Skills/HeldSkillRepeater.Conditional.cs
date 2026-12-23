@@ -19,6 +19,7 @@ static partial class HeldSkillRepeater
         public List<int> D = new(); // the skills that may go out in place of A, in the order they are tried (a rule by a skill has one; a rule by a buff may list a skill and its derived form)
         public HashSet<int> A = new();
         public bool Spent; // a rule by a buff: its D has gone out (or was waited for in vain) since the buff appeared; until the buff is gone again, A is no longer held back for it
+        public bool Met;   // a rule by a buff: its buff had the stacks at the last look (a try, or a buff added to the player)
     }
 
     /// <summary>Every frame: a rule by a buff whose buff is gone (or below its stacks) holds A back for its D again the next time the buff appears, also when A was not pressed in between.</summary>
@@ -66,7 +67,7 @@ static partial class HeldSkillRepeater
         /// <summary>Notes the game's answer to a fired D; true when the game has turned D down for over a second in a row, so the skill may go out.</summary>
         public static bool GaveUp(bool taken, float now)
         {
-            if (now - _lastTryAt > Math.Max(0.5f, _interval / 1000f + 0.1f)) _failSince = 0f; // the turned-down tries must follow each other (at every frame, or one per interval when the pre-input is off): an old one does not count
+            if (now - _lastTryAt > Math.Max(Math.Max(0.5f, _interval / 1000f + 0.1f), FrameMargin)) _failSince = 0f; // the turned-down tries must follow each other (at every frame, or one per interval when the pre-input is off): an old one does not count; a slow frame does not break the streak
             _lastTryAt = now;
             if (taken)
             {
@@ -168,6 +169,7 @@ static partial class HeldSkillRepeater
             ruleIndex++;
             if (!rule.A.Contains(idA)) continue;
             var stacks = rule.Buff > 0 ? BuffStacks(rule.Buff) : 0;
+            if (rule.Buff > 0) rule.Met = stacks >= rule.Stacks;
             if (rule.Buff > 0 && stacks < rule.Stacks) // a rule by a buff: only while the character has it (with enough stacks) at this press
             {
                 rule.Spent = false; // the next time the buff appears, its D goes out first again
@@ -191,12 +193,14 @@ static partial class HeldSkillRepeater
             {
                 if (waitFor == null && rule.Buff > 0 && !rule.Spent)
                     foreach (var d in rule.D)
-                        if (ConditionShownOffCooldown(d))
-                        {
-                            waitFor = rule;
-                            waitD = d;
-                            break;
-                        }
+                    {
+                        var shownOff = ConditionShownOffCooldown(d);
+                        DevWaitCheck(idA, d, shownOff); // development build: what each part of the check said (also when A does not wait)
+                        if (!shownOff) continue;
+                        waitFor = rule;
+                        waitD = d;
+                        break;
+                    }
 
                 continue;
             }
@@ -220,14 +224,14 @@ static partial class HeldSkillRepeater
             if (Cond.GaveUp(fired, Time.realtimeSinceStartup))
             {
                 DevConditionGiveUp(idD, idA);
-                DevConditionOutcome(idA, "gave up: the game has turned the condition skill " + idD + " down for over a second, the skill goes out as itself");
+                DevConditionOutcome(idA, OutcomeGaveUp, idD);
                 return false;
             }
 
             Cond.Tried = true;
             Cond.Fired = fired;
             DevConditionFired(idA, idD, fired, dData, aData);
-            DevConditionOutcome(idA, "the condition skill " + idD + " goes out in place (the game took it: " + fired + ")");
+            DevConditionOutcome(idA, OutcomeFired, idD, fired);
             return true;
         }
 
@@ -238,7 +242,7 @@ static partial class HeldSkillRepeater
             if (Cond.GaveUp(false, Time.realtimeSinceStartup))
             {
                 waitFor.Spent = true;
-                DevConditionOutcome(idA, "gave up waiting for the condition skill " + waitD + " of the new buff for over a second: the skill goes out as itself");
+                DevConditionOutcome(idA, OutcomeGaveUpWait, waitD);
                 return false;
             }
 
@@ -248,7 +252,7 @@ static partial class HeldSkillRepeater
             return true;
         }
 
-        DevConditionOutcome(idA, "no rule gave a condition skill: the skill goes out as itself");
+        DevConditionOutcome(idA, OutcomeNoRule);
         return false;
     }
 }

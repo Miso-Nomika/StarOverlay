@@ -43,7 +43,6 @@ static partial class HeldSkillRepeater
     /// True when the key of the hold would press a slot that holds no skill now (a derived skill that has gone and left nothing): there is nothing to press, so nothing is called and
     /// nothing is tried again at every frame; the repeat goes on by itself when a skill shows in the slot again. A slot that cannot be read counts as not empty.
     /// </summary>
-    static bool SlotIsEmpty(Hold hold) => hold.Slot > 0 && SlotSkillId(hold.Slot) == 0;
 
     // the real key up: the hold of that key ends. The game's own release of a slot (cacheInput) does not come when the game turned the press down
     // (e.g. gliding), so without this a key let go in the air would be repeated on after landing
@@ -165,7 +164,11 @@ static partial class HeldSkillRepeater
             }
 
             if (skillEnt == null) return true;
-            if (_injecting) _injectFired = true;
+            if (_injecting)
+            {
+                _injectFired = true;
+                _injectSkill = RowId(skillEnt);
+            }
             _lastFire = skillEnt;
             if (!_active && !_pressReport) return true;
             Report(RowId(skillEnt)); // a press is a use also when the game does not take it here (e.g. the skill is swapped for a condition skill)
@@ -190,7 +193,7 @@ static partial class HeldSkillRepeater
         }
         catch (Exception e)
         {
-            Fail("fire: " + e.Message);
+            Trouble("fire: " + e.Message); // the game's own fire goes on; nothing is switched off
         }
 
         return true;
@@ -213,13 +216,19 @@ static partial class HeldSkillRepeater
         }
     }
 
+    /// <summary>
+    /// Whether the key of the hold is still down. The keys seen going down in the frame of the press are asked first (cheap); when none of them is down, the game's own input of the key's action
+    /// decides (its key setting, or a key it binds to the action that is physically down). In a lag the frame the game handles a press may not be the frame its key went down, so the keys seen
+    /// then can be other keys (a move key pressed in the same long frame): such a hold must not end while the skill key is still held.
+    /// </summary>
     static bool IsStillDown(Hold hold)
     {
         if (hold.ByGame) return ActionDown(hold.ActionId); // made by our stand-in press: the game's input (or a key its setting binds to the action) says whether its action is down
-        if (hold.Keys.Length == 0) return Input.anyKey; // the key could not be told: at least some key must be down
+        if (hold.Keys.Length == 0) return hold.ActionId != 0 ? ActionDown(hold.ActionId) : Input.anyKey; // the key could not be told: its action decides (Windows is asked too); unknown action: some key is down
+
         foreach (var key in hold.Keys)
             if (Input.GetKey(key)) return true;
-        return false;
+        return hold.ActionId != 0 && ActionDown(hold.ActionId);
     }
 
     static int ActionOf(object args)
@@ -266,7 +275,7 @@ static partial class HeldSkillRepeater
         }
         catch (Exception e)
         {
-            Fail("press: " + e.Message);
+            Trouble("press: " + e.Message);
         }
     }
 
@@ -277,12 +286,27 @@ static partial class HeldSkillRepeater
         // The game calls this to put the input of a slot in its cache: when the key is let go, but also while it is still held (the basic attack held for its combo, measured: the call came 180 ms after the press).
         // A key that is still down is not let go, so only a hold whose key is up (or whose key is not known) is ended here; the others end by themselves when their key is up (Tick).
         DevCacheInput(slotId);
-        Held.RemoveAll(hold => hold.Slot == slotId && (hold.Keys.Length == 0 || !IsStillDown(hold)));
+        Held.RemoveAll(hold => hold.Slot == slotId && ((hold.Keys.Length == 0 && hold.ActionId == 0 && !hold.ByGame) || !IsStillDown(hold))); // a hold whose key and action are both unknown ends here
     }
 
     /// <summary>Every frame: fires the key that decides again when its interval is over.</summary>
     public static void Tick()
     {
+        BuffsOfTick.Clear();
+        _inTick = true;
+        try
+        {
+            TickHeld();
+        }
+        finally
+        {
+            _inTick = false;
+        }
+    }
+
+    static void TickHeld()
+    {
+        DevFrameTest();
         WatchUnhandledKeys();
         RearmBuffRules();
         if (Held.Count == 0) return;
@@ -296,19 +320,20 @@ static partial class HeldSkillRepeater
 
         // a hold lasts only while its own key or mouse button is physically down. What the game did not tell us (a key let go while the character was
         // dead or the input was cut off) must not be repeated on. A short moment of grace covers the frame of the press itself.
-        foreach (var hold in Held.ToArray())
+        for (var i = Held.Count - 1; i >= 0; i--)
         {
+            var hold = Held[i];
             if (IsStillDown(hold)) hold.NoKeySince = -1f;
             else if (hold.Keys.Length > 0)
             {
                 DevHoldEnded(hold);
-                Held.Remove(hold); // its own key is up: it ends at once
+                Held.RemoveAt(i); // its own key is up: it ends at once
             }
             else if (hold.NoKeySince < 0f) hold.NoKeySince = now;
-            else if (now - hold.NoKeySince > 0.15f)
+            else if (now - hold.NoKeySince > Math.Max(0.15f, FrameMargin)) // at least two frames: a slow frame is no key let go
             {
                 DevHoldEndedNoKey(hold);
-                Held.Remove(hold); // the key is unknown: no key at all for a moment
+                Held.RemoveAt(i); // the key is unknown: no key at all for a moment
             }
         }
 
@@ -319,7 +344,20 @@ static partial class HeldSkillRepeater
         }
 
         var top = Held[Held.Count - 1];
-        if (!top.Repeat || now - top.Since > MaxHoldSeconds)
+        if (!top.Repeat && top.Slot > 0 && now >= top.LookAt)
+        {
+            // a held key whose slot showed a skill that is not switched on: once an interval its slot is looked at again (only while such a key is held), and when it shows a switched-on skill
+            // again (a derived form came back after a moment, a lag), the key repeats on. It never ends a hold: only the key let go does
+            top.LookAt = now + Math.Max(_interval / 1000f, 0.1f);
+            var shown = SlotSkillId(top.Slot);
+            if (shown > 0 && _skills.Contains(shown))
+            {
+                top.Repeat = true;
+                top.Skill = shown;
+            }
+        }
+
+        if (!top.Repeat)
         {
             DevNotRepeated(top, now);
             _target = null; // this key (or none) decides: nothing is repeated, the one before it waits
@@ -337,6 +375,7 @@ static partial class HeldSkillRepeater
 
         // the inputs of the repeat come at the interval (the pre-input never moves them); a turned-down try inside the window of the last input is tried again at the next frame
         var regular = now >= _next;
+        if (BuffRuleJustMet(top, now) && !regular) _retry = true; // a buff of a rule of this skill came just now: tried in this frame
         if (!regular && !_retry) return;
         if (regular)
         {
@@ -346,7 +385,8 @@ static partial class HeldSkillRepeater
 
         var current = top;
         DevEventKept(current);
-        if (SlotIsEmpty(current))
+        var slotSkill = current.Slot > 0 ? SlotSkillId(current.Slot) : -1;
+        if (slotSkill == 0)
         {
             DevSlotEmpty();
             _earlyTries = 0;
@@ -371,15 +411,17 @@ static partial class HeldSkillRepeater
                 processAttacks.Invoke(current.Controller, new[] { current.Args, false });
                 processAttacks.Invoke(current.Controller, new[] { current.Args, true });
             }
-            else
+            else if (current.Mgr != null && current.Data != null)
                 current.Mgr.FirePlaySkillEvent(current.Data, true, false, false);
+            else
+                current.Stale = true; // nothing to call: the hold stays, a fresh press of the key is made for the game (WatchUnhandledKeys)
             if (_skipped)
             {
                 DevSkipped(current);
-                current.Repeat = false;
+                current.Repeat = false; // looked at again once an interval (above)
+                current.LookAt = now + Math.Max(_interval / 1000f, 0.1f);
             }
             if (Cond.Tried) _repeatTaken = Cond.Fired; // a condition skill went out in place of the key: whether the game took IT decides, so a turned-down one is tried again at the next frame
-            _failures = 0;
             // pre-input: a repeat the game turned down (a cooldown, another skill still running) is tried again at the very next frame as long as the window of the last input has not run out,
             // so the skill goes out in the first frame it is usable and not up to one interval late. Every input of the interval starts the window again, so a window as long as the interval
             // keeps it going whatever the cooldown. Only a key whose slot the game has taken before is tried so (it is known to reach updateSlotPress). When the game takes the repeat,
@@ -392,7 +434,7 @@ static partial class HeldSkillRepeater
                 DevEarlyTaken(current, now);
                 _earlyTries = 0;
             }
-            else if (_early && !_skipped && current.Slot > 0 && now - _inputAt <= _earlyWindow)
+            else if (_early && !_skipped && current.Slot > 0 && now - _inputAt <= _interval / 1000f + Time.unscaledDeltaTime) // for an interval and a frame after each input: while the key is held, a turned-down try is made again at every frame
             {
                 _retry = true;
                 _earlyTries++;
@@ -410,8 +452,13 @@ static partial class HeldSkillRepeater
         }
         catch (Exception e)
         {
-            Held.Remove(current);
-            if (++_failures >= MaxFailures) Fail("repeat call failed: " + e.Message);
+            // the hold stays while its key is down (only the key let go ends it). A key event that threw (a scene change, a lag) is not used again: the next try goes by the skill's data; when there
+            // is none either, the hold is stale and the watch of unhandled keys makes a fresh one from the game's current input
+            current.Controller = null;
+            current.Args = null;
+            if (current.Mgr == null || current.Data == null) current.Stale = true;
+            _retry = false;
+            Trouble("repeat call failed: " + e.Message);
         }
         finally
         {

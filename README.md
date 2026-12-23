@@ -135,7 +135,7 @@
 ## 개발자용
 
 - 처음 한 번: `build\pack-ingame.ps1 -NoAgent`로 로더를 만들고 `artifacts\ingame-package\bepinex` 안의 파일을 게임 폴더에 복사해 게임을 한 번 실행한 뒤, `build\collect-interop.ps1 -Game <게임 폴더>`를 실행합니다.
-- 빌드: `build\release.ps1 -Version 0.4.15`
+- 빌드: `build\release.ps1 -Version 0.4.16`
 
 플러그인을 직접 만들 수 있습니다. 방법은 [`samples/README.md`](samples/README.md)를 참고하세요.
 

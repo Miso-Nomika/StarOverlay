@@ -12,10 +12,16 @@ static class FullChatChannel
     static bool _installed;
     static bool _active;
 
-    /// <summary>Called every poll with whether our chat window is shown. Hands the game a change only when the state changes.</summary>
+    static float _next;
+
+    /// <summary>
+    /// Whether our chat window is shown; hands the game a change only when the state changes. Called with true only while the game's chat screen is there: before
+    /// that its chat code is not loaded, and each try compiles the script and fails with an exception (this was the load while entering the world).
+    /// </summary>
     internal static void Update(bool ours)
     {
         if (ours == _active && (_installed || !ours)) return;
+        if (UnityEngine.Time.realtimeSinceStartup < _next) return;
         try
         {
             GameLua.Execute(Install + "\nvm.__starOverlayOn = " + (ours ? "true" : "false"));
@@ -24,7 +30,7 @@ static class FullChatChannel
         }
         catch (Exception)
         {
-            // the game's Lua or its chat is not loaded yet: tried again at the next poll
+            _next = UnityEngine.Time.realtimeSinceStartup + 1f; // the game's Lua or its chat is not loaded yet: tried again later, not every frame
         }
     }
 

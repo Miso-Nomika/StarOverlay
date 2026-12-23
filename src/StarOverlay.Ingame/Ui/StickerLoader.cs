@@ -131,6 +131,19 @@ static class StickerLoader
         if (texture == null) return false;
         try
         {
+            return Ask(code, texture);
+        }
+        catch (Exception)
+        {
+            Failed.Add(code); // a name of the game is gone (thrown at the call, outside the catch in Ask): no picture, but the chat goes on
+            return false;
+        }
+    }
+
+    static bool Ask(string code, string texture)
+    {
+        try
+        {
             var host = new GameObject("StarOverlaySticker");
             host.hideFlags = HideFlags.HideAndDontSave;
             var image = host.AddComponent<ZRawImage>();

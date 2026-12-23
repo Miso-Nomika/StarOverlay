@@ -262,6 +262,11 @@ internal sealed class IconStrip
         readonly TextMeshProUGUI _corner;
         double _size;
         string _lastCenter = "";
+        int _lastTime = -1;                  // the time written last, as its text shows it (-1: written again)
+        bool _list;                          // a row of a pressable list
+        // what the gauge parts were set to last (-1: not yet): the game is only told when it changes, not at every frame
+        int _barOn = -1, _trackOn = -1, _outerTrackOn = -1, _gaugeOn = -1, _outerGaugeOn = -1;
+        float _barShare = -1f, _gaugeFill = -1f, _outerFill = -1f;
 
         public Cell(Transform parent, Action<string> press, Action<string> remove, UiRoot ui)
         {
@@ -393,6 +398,7 @@ internal sealed class IconStrip
             _key = list ? icon.Key : "";
             _group.blocksRaycasts = list; // only a row of a pressable list takes the mouse
             _hit.SetActive(list);
+            _list = list;
             _name.gameObject.SetActive(list);
             // a list in columns shows a state text only when a row has something to say; the current row has the bar at its left instead
             var hasState = !compact || icon.State.Length > 0;
@@ -425,6 +431,8 @@ internal sealed class IconStrip
             _corner.alpha = Math.Clamp(icon.StacksAlpha, 0, 100) / 100f;
             UiKit.SetText(_corner, icon.Corner);
             _lastCenter = null;
+            _lastTime = -1;
+            _barShare = -1f; // the colour of the bar may have changed
         }
 
         public void Hide() => _root.SetActive(false);
@@ -433,19 +441,25 @@ internal sealed class IconStrip
         {
             var counting = icon.ShowTime && icon.EndsAtMs > 0;
             var remaining = counting ? Math.Max(0, (icon.EndsAtMs - nowMs) / 1000.0) : 0;
-            var text = counting ? Format(remaining) : icon.Text;
-            if (text != _lastCenter)
+            var time = counting ? TimeKey(remaining) : -1;
+            if (!counting || time != _lastTime)
             {
-                _lastCenter = text;
-                UiKit.SetText(_center, text);
+                _lastTime = time;
+                var text = counting ? Format(remaining) : icon.Text;
+                if (text != _lastCenter)
+                {
+                    _lastCenter = text;
+                    UiKit.SetText(_center, text);
+                }
             }
 
             var gauge = icon.Gauge;
             // the gauge "bar": across the row of a list, full when the time begins and empty at its end; nothing while there is no time to count
-            var barShare = gauge == "bar" && _hit.activeSelf && !icon.Dim && icon.EndsAtMs > 0 && icon.TotalMs > 0 ? Mathf.Clamp01((float)((icon.EndsAtMs - nowMs) / (double)icon.TotalMs)) : 0f;
-            _bar.gameObject.SetActive(barShare > 0f);
-            if (barShare > 0f)
+            var barShare = gauge == "bar" && _list && !icon.Dim && icon.EndsAtMs > 0 && icon.TotalMs > 0 ? Mathf.Clamp01((float)((icon.EndsAtMs - nowMs) / (double)icon.TotalMs)) : 0f;
+            Show(_bar, ref _barOn, barShare > 0f);
+            if (barShare > 0f && Mathf.Abs(_barShare - barShare) * (float)_rowWidth > 0.25f) // moved by a quarter of a pixel
             {
+                _barShare = barShare;
                 var barRect = UiKit.Rt(_bar.gameObject);
                 barRect.anchorMin = Vector2.zero;
                 barRect.anchorMax = new Vector2(barShare, 1f);
@@ -455,26 +469,40 @@ internal sealed class IconStrip
             }
 
             var show = gauge is "ring" or "ring-reverse";
-            _track.gameObject.SetActive(show);
-            _outerTrack.gameObject.SetActive(show && _dual);
+            Show(_track, ref _trackOn, show);
+            Show(_outerTrack, ref _outerTrackOn, show && _dual);
             // a ring with nothing to count (its buff is not there) is only its track when the icon has two rings; with one ring it is full while the buff is there
             var inner = !(_dual && icon.EndsAtMs <= 0);
             var outer = _dual && icon.OuterEndsAtMs > 0;
-            _gauge.gameObject.SetActive(show && !icon.Dim && inner);
-            _outerGauge.gameObject.SetActive(show && !icon.Dim && outer);
+            Show(_gauge, ref _gaugeOn, show && !icon.Dim && inner);
+            Show(_outerGauge, ref _outerGaugeOn, show && !icon.Dim && outer);
             if (!show || icon.Dim) return;
-            if (inner) Fill(_gauge, icon.EndsAtMs, icon.TotalMs, gauge, nowMs);
-            if (outer) Fill(_outerGauge, icon.OuterEndsAtMs, icon.OuterTotalMs, gauge, nowMs);
+            if (inner) Fill(_gauge, ref _gaugeFill, icon.EndsAtMs, icon.TotalMs, gauge, nowMs);
+            if (outer) Fill(_outerGauge, ref _outerFill, icon.OuterEndsAtMs, icon.OuterTotalMs, gauge, nowMs);
         }
 
-        static void Fill(Image ring, long endsAtMs, long totalMs, string gauge, long nowMs)
+        static void Show(Image part, ref int state, bool on)
+        {
+            var next = on ? 1 : 0;
+            if (state == next) return;
+            state = next;
+            part.gameObject.SetActive(on);
+        }
+
+        static void Fill(Image ring, ref float shown, long endsAtMs, long totalMs, string gauge, long nowMs)
         {
             float share;
             if (endsAtMs > 0 && totalMs > 0) share = Mathf.Clamp01((float)((endsAtMs - nowMs) / (double)totalMs));
             else share = endsAtMs > 0 ? 0f : 1f; // no duration: a full ring while the buff is there
             var fill = gauge == "ring-reverse" ? 1f - share : share;
-            if (Mathf.Abs(ring.fillAmount - fill) > 0.004f) ring.fillAmount = fill; // a change redraws the canvas: only when it is visible
+            if (Math.Abs(shown - fill) <= 0.004f) return; // a change redraws the canvas: only when it is visible
+            shown = fill;
+            ring.fillAmount = fill;
         }
+
+        /// <summary>A number that changes when <see cref="Format"/> gives another text: the text is made only then.</summary>
+        static int TimeKey(double seconds) =>
+            seconds >= 60 ? 2_000_000 + (int)seconds : seconds >= 10 ? 1_000_000 + (int)Math.Ceiling(seconds) : (int)Math.Round(seconds * 10, MidpointRounding.AwayFromZero);
 
         static string Format(double seconds)
         {

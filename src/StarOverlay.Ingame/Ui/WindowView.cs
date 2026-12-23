@@ -46,6 +46,7 @@ internal sealed class WindowView
     double _scroll; // the list is scrolled by pixels; the rows are drawn in a clipped viewport, so the one at the edge is cut instead of left out
     double _maxScroll;
     GameObject _viewport;
+    bool _viewportUsed; // a list of this FillBody drew into the viewport (it is switched off only when none did, so its mask and letters are not switched off and on at every draw)
     double _rowStep = 24; // the height of one meter row (the drag distance that counts as one row)
 
     // the thin scroll bar at the right of a list that does not fit: where the list is, how many rows show of how many
@@ -139,11 +140,13 @@ internal sealed class WindowView
         FillBody(_dto, _live ?? _dto.Layout);
     }
 
-    public void Tick()
+    /// <summary>Every frame. The gauges, the times and the rows of a window that is not <paramref name="drawn"/> now (the canvas is hidden) wait: they are right in the frame it is shown again.</summary>
+    public void Tick(bool drawn)
     {
+        _chatPanel?.Tick();
+        if (!drawn) return;
         // a list whose rows come by changes: new rows arrived (the snapshot itself did not change), so the body is drawn again
         if (_dto != null && _feedDrawn >= 0 && !_dto.Bare && !_dto.Layout.Collapsed && FeedVersion(_dto) != _feedDrawn) FillBody(_dto, _live ?? _dto.Layout);
-        _chatPanel?.Tick();
         if (_dto != null && (_dto.Bare || !_dto.Layout.Collapsed)) _strip?.Tick();
         if (_dto != null && !_dto.Layout.Collapsed) _formPanel?.Tick();
     }
@@ -226,7 +229,6 @@ internal sealed class WindowView
         if (_window != null) UnityEngine.Object.Destroy(_window);
     }
 
-    string _applied; // the content of the window that was drawn last (not the chat: it has its own check)
     readonly HashSet<string> _feedsOpened = new(); // the lists of this window whose rows come by changes, already asked for
     int _feedDrawn = -1; // the rows of those lists drawn last (-1: the window has none)
 
@@ -240,27 +242,14 @@ internal sealed class WindowView
         return version;
     }
 
-    public void Apply(WindowDto dto)
+    /// <summary>Draws the window. With <paramref name="onlyNew"/> (a snapshot) nothing is done when it is the object drawn last: the service sends a window again only when it changed.</summary>
+    public void Apply(WindowDto dto, bool onlyNew = false)
     {
+        if (onlyNew && ReferenceEquals(dto, _dto)) return;
         // a list whose rows come by changes, seen for the first time by this window (made again): all its rows are asked for unless they came a moment ago
         foreach (var widget in dto.Widgets)
             if (widget.RowFeed && widget.Kind == WidgetKind.List && _feedsOpened.Add(widget.Id))
                 RowStore.Opened(Id, widget.Id, _root.Link);
-
-        // a snapshot that says the same as the one drawn is not drawn again (the service sends all windows whenever one of them changes); the same
-        // object again (a picture arrived, a scroll) is always drawn
-        if (Id != "chat" && _dto != null && !ReferenceEquals(dto, _dto))
-        {
-            var content = ProtocolJson.WriteWindow(dto);
-            if (content == _applied)
-            {
-                _dto = dto;
-                return;
-            }
-
-            _applied = content;
-        }
-        else _applied = null;
 
         _dto = dto;
         var layout = _live ?? dto.Layout;
@@ -461,7 +450,7 @@ internal sealed class WindowView
         double y = 0;
         _barTotal = _barVisible = 0;
         _feedDrawn = FeedVersion(dto);
-        if (_viewport != null) _viewport.SetActive(false); // switched on again by the list that uses it
+        _viewportUsed = false;
         var rowIndex = 0;
         var labelIndex = 0;
         var chatShown = false;
@@ -669,6 +658,7 @@ internal sealed class WindowView
         if (!chatShown && _chatPanel != null) _chatPanel.Hide();
         if (!iconsShown && _strip != null) _strip.Hide();
         if (!formShown && _formPanel != null) _formPanel.Hide();
+        if (!_viewportUsed && _viewport != null && _viewport.activeSelf) _viewport.SetActive(false);
         if (!footerShown && _footPlace != null)
         {
             _footPlace.gameObject.SetActive(false);
@@ -729,7 +719,8 @@ internal sealed class WindowView
     {
         _viewport ??= UiKit.Viewport("ListViewport", _body.transform);
         UiKit.Place(_viewport, 0, y, width, Math.Max(1, height));
-        _viewport.SetActive(true);
+        if (!_viewport.activeSelf) _viewport.SetActive(true);
+        _viewportUsed = true;
         return _viewport.transform;
     }
 

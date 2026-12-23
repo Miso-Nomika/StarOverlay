@@ -9,16 +9,11 @@ public static class SkillRepeat
     public const int MinInterval = 50;
     public const int MaxInterval = 500;
     public const int DefaultInterval = 100;
-    public const int MinEarlyMs = 50;
-    public const int MaxEarlyMs = 500;
-    public const int EarlyStepMs = 50;
-    public const int DefaultEarlyMs = 500;
 
     private static readonly object Gate = new();
     private static int[] _skills = [];
     private static int _interval = DefaultInterval;
     private static bool _early = true;
-    private static int _earlyMs = DefaultEarlyMs;
     private static bool _active;
 
     /// <summary>Raised when the chosen skills or the interval changed (also with an empty list: the agent stops at once).</summary>
@@ -66,25 +61,17 @@ public static class SkillRepeat
         get { lock (Gate) return _early; }
     }
 
-    /// <summary>How long (milliseconds) after each input of the repeat (one every interval) the pre-input tries again at every frame; every input starts it again, so a time as long as the interval keeps it going.</summary>
-    public static int EarlyMs
-    {
-        get { lock (Gate) return _earlyMs; }
-    }
-
-    /// <summary>Sets the chosen skills (ids above zero, each once), the repeat interval (kept between 50 and 500 ms) and the pre-input (with how long it tries).</summary>
-    public static void Set(IEnumerable<int> skillIds, int intervalMs, bool early = true, int earlyMs = DefaultEarlyMs)
+    /// <summary>Sets the chosen skills (ids above zero, each once), the repeat interval (kept between 50 and 500 ms) and the pre-input (it tries again for an interval and a frame after each input).</summary>
+    public static void Set(IEnumerable<int> skillIds, int intervalMs, bool early = true)
     {
         var skills = skillIds.Where(id => id > 0).Distinct().OrderBy(id => id).ToArray();
         var interval = Math.Clamp(intervalMs, MinInterval, MaxInterval);
-        var window = Math.Clamp(earlyMs, MinEarlyMs, MaxEarlyMs);
         lock (Gate)
         {
-            if (_skills.SequenceEqual(skills) && _interval == interval && _early == early && _earlyMs == window) return;
+            if (_skills.SequenceEqual(skills) && _interval == interval && _early == early) return;
             _skills = skills;
             _interval = interval;
             _early = early;
-            _earlyMs = window;
         }
 
         Changed?.Invoke();
@@ -128,7 +115,6 @@ public static class SkillRepeat
             _skills = [];
             _interval = DefaultInterval;
             _early = true;
-            _earlyMs = DefaultEarlyMs;
             _active = false;
             _holders = 0;
             _rules = [];

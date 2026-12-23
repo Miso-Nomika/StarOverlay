@@ -14,7 +14,6 @@ public sealed class SkillRepeatPlugin : IPlugin
     private const int PollMs = 300;
     private const string IntervalKey = "interval";
     private const string EarlyKey = "early";
-    private const string EarlyMsKey = "early-ms";
     private const int IntervalStep = 25;
 
     private IPluginContext? _context;
@@ -26,7 +25,7 @@ public sealed class SkillRepeatPlugin : IPlugin
     private volatile bool _stopped;
     private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.15");
+    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.16");
 
     public void Load(IPluginContext context)
     {
@@ -64,9 +63,6 @@ public sealed class SkillRepeatPlugin : IPlugin
         context.Controls.AddGroup("group-early", "선입력");
         context.Controls.AddToggle(EarlyKey, "선입력", true);
         context.Controls.Hint(EarlyKey, "게임이 받지 않은 반복 입력을 간격을 기다리지 않고 다음 프레임에 바로 다시 시도합니다");
-        context.Controls.AddText(EarlyMsKey, "선입력 유지(ms, 50~500, 50씩)", SkillRepeat.DefaultEarlyMs.ToString(CultureInfo.InvariantCulture), SkillRepeat.MinEarlyMs, SkillRepeat.MaxEarlyMs, SkillRepeat.EarlyStepMs);
-        context.Controls.Hint(EarlyMsKey, "반복 입력이 들어갈 때마다 이 시간 동안 매 프레임 다시 시도합니다. 반복 간격 이상이면 꾹 누르는 동안 계속 시도합니다");
-        context.Controls.ShowWhen(EarlyMsKey, EarlyKey);
         context.Ui.AddLabel("skill.repeat.hint", "연속 입력", Hint);
         context.Ui.AddIcons("skill.repeat.skills", model.Rows, () => 36, () => true, model.Toggle, model.Remove);
         // two editors, each with its own candidates and number input: skills in one, buffs in the other (the buttons above the list switch between them)
@@ -109,13 +105,8 @@ public sealed class SkillRepeatPlugin : IPlugin
         _model.Observe(RecentSkills.Recent(now, long.MaxValue).OrderBy(pair => pair.Seen).Select(pair => (pair.Skill, pair.Seen)));
         _buffRules?.Observe(LiveCombat.Rows.FirstOrDefault(f => f.Self)?.Buffs ?? []);
         SkillRepeat.SetRules(_rules?.Active(), _buffRules?.Active());
-        SkillRepeat.Set(_model.OnIds(), Interval(), _context?.Settings.Get(EarlyKey) != "false", EarlyMs()); // all forms of a switched-on skill
+        SkillRepeat.Set(_model.OnIds(), Interval(), _context?.Settings.Get(EarlyKey) != "false"); // all forms of a switched-on skill
     }
-
-    private int EarlyMs() =>
-        int.TryParse(_context?.Settings.Get(EarlyMsKey), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
-            ? Math.Clamp(value, SkillRepeat.MinEarlyMs, SkillRepeat.MaxEarlyMs)
-            : SkillRepeat.DefaultEarlyMs;
 
     private int Interval() =>
         int.TryParse(_context?.Settings.Get(IntervalKey), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)

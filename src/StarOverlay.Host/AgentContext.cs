@@ -10,12 +10,10 @@ namespace StarOverlay.Host;
 /// <summary>
 /// "--agent" mode: no windows of its own. Collects game data, runs the plugins and serves the in-game agent over a pipe.
 /// The only window it ever opens is the small translation prompt input, when the user asks for it in game.
-/// It ends by itself when the agent is gone and the game is not running.
+/// It ends by itself when its game is gone (<see cref="AgentLifetime"/>).
 /// </summary>
 internal sealed class AgentContext : ApplicationContext, IIngameHooks
 {
-    private const int IdleSecondsBeforeExit = 3;
-
     private readonly string _home;
     private readonly Form _owner;
     private readonly GameCapture _capture;
@@ -24,7 +22,7 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
     private PromptWindow? _prompt;
     private SecretWindow? _secret;
     private PluginHost _host = new();
-    private DateTime _idleSince = DateTime.UtcNow;
+    private readonly AgentLifetime _lifetime = new(Environment.TickCount64);
 
     public AgentContext(string install, string home)
     {
@@ -62,7 +60,19 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
 
     public PluginHost Host => _host;
 
-    public IReadOnlyList<PluginFolder> Plugins() => PluginFolders.List(_home);
+    /// <summary>The plugin folders (the snapshot asks ten times a second): the disk is read once a second, and at once after a plugin was switched on or off.</summary>
+    public IReadOnlyList<PluginFolder> Plugins()
+    {
+        var now = Environment.TickCount64;
+        if (_folders is { } known && now - known.At < 1000) return known.List;
+        var list = PluginFolders.List(_home);
+        _folders = new FolderList(now, list);
+        return list;
+    }
+
+    private sealed record FolderList(long At, IReadOnlyList<PluginFolder> List);
+
+    private volatile FolderList? _folders;
 
     /// <summary>
     /// Switches one plugin on or off. Only that plugin is loaded or unloaded: the others keep running as they are (their records, lists and timers go on), so
@@ -79,6 +89,7 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
                 return;
             }
 
+            _folders = null;
             if (enabled) _host.LoadFolder(_home, folder);
         });
 
@@ -133,15 +144,11 @@ internal sealed class AgentContext : ApplicationContext, IIngameHooks
         return (romaji, korean);
     }
 
+    private static bool GameRuns() => StarOverlay.Game.Packets.GameProcesses.Names.Any(name => Process.GetProcessesByName(name).Length > 0);
+
     private void Tick()
     {
-        if (_service.Connected || StarOverlay.Game.Packets.GameProcesses.Names.Any(name => Process.GetProcessesByName(name).Length > 0))
-        {
-            _idleSince = DateTime.UtcNow;
-            return;
-        }
-
-        if ((DateTime.UtcNow - _idleSince).TotalSeconds >= IdleSecondsBeforeExit) ExitThread();
+        if (_lifetime.IsOver(_service.Connected, _service.ConnectionsAccepted > 0, GameRuns, Environment.TickCount64)) ExitThread();
     }
 
     protected override void ExitThreadCore()

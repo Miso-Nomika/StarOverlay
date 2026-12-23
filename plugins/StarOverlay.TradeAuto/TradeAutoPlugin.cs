@@ -29,6 +29,9 @@ public sealed class TradeAutoPlugin : IPlugin
     private const string RetryKey = "retry";
     private const string EveryKey = "watch-every";
     private const string StopAfterBuyKey = "stop-after-buy"; // a favourite switches off at its first buy (default on)
+    private const string BuyGapKey = "buy-gap";               // the ms between two buy requests of a notice offer
+    private const string BuyBeforeKey = "buy-before";         // from how long before the end of the notice time (ms)
+    private const string BuyAfterKey = "buy-after";           // until how long after it (ms)
     private const string RowHeightKey = "row-height"; // the look of the favourites (the settings window, "즐겨찾기 표시")
     private const string RowGapKey = "row-gap";
     private const string RowFontKey = "font-size";
@@ -56,7 +59,7 @@ public sealed class TradeAutoPlugin : IPlugin
     private int _chatSeen;
     private DateTime _chatSince = DateTime.Now;
 
-    public PluginInfo Info { get; } = new("trade.auto", "거래소 <dev>", "0.4.15");
+    public PluginInfo Info { get; } = new("trade.auto", "거래소 <dev>", "0.4.16");
 
     public void Load(IPluginContext context)
     {
@@ -89,6 +92,13 @@ public sealed class TradeAutoPlugin : IPlugin
         context.Controls.Hint(RetryKey, "요청이 실패하면 이만큼 쉬고, 계속 실패하면 두 배씩 늘려 최대 10분까지 쉽니다");
         context.Controls.AddText(EveryKey, "즐겨찾기 확인 간격 (초)", "600", (int)(TradeWatch.MinIntervalMs / 1000), 3600, -1);
         context.Controls.Hint(EveryKey, "즐겨찾기의 최저가를 이 간격으로 확인합니다 (공시는 1시간이라 10분이면 충분, 최소 5초)");
+        context.Controls.AddText(BuyGapKey, "구매 요청 간격 (ms)", TradeWatch.DefaultAttemptGapMs.ToString(CultureInfo.InvariantCulture),
+            (int)TradeWatch.MinAttemptGapMs, (int)TradeWatch.MaxAttemptGapMs, 10);
+        context.Controls.Hint(BuyGapKey, "공시 매물이 공개될 때 보내는 구매 요청 사이의 간격입니다");
+        context.Controls.AddText(BuyBeforeKey, "구매 시작 (공개 전, ms)", TradeWatch.DefaultAttemptBeforeMs.ToString(CultureInfo.InvariantCulture), 0, (int)TradeWatch.MaxAttemptBeforeMs, 100);
+        context.Controls.Hint(BuyBeforeKey, "공개 시각보다 이만큼 먼저 첫 구매 요청을 보냅니다");
+        context.Controls.AddText(BuyAfterKey, "구매 끝 (공개 후, ms)", TradeWatch.DefaultAttemptAfterMs.ToString(CultureInfo.InvariantCulture), 0, (int)TradeWatch.MaxAttemptAfterMs, 100);
+        context.Controls.Hint(BuyAfterKey, "공개 시각 뒤 이만큼까지 간격마다 구매 요청을 보내고, 사면 바로 멈춥니다");
         context.Controls.AddToggle(StopAfterBuyKey, "구매하면 끄기", true);
         context.Controls.Hint(StopAfterBuyKey, "켜짐: 1개 사면 그 항목을 끕니다. 꺼짐: 상한 이하 매물이 올라오는 동안 1개씩 계속 삽니다 (상한 가격이 안전장치)");
         context.Controls.AddGroup("group-look", "즐겨찾기 표시");
@@ -195,6 +205,9 @@ public sealed class TradeAutoPlugin : IPlugin
                 auto.Tune(Seconds(GapKey, 3) * 1000, Seconds(MarginKey, 3) * 1000, Seconds(RetryKey, 10) * 1000);
                 watch.Tune(Seconds(EveryKey, TradeWatch.DefaultIntervalMs / 1000) * 1000);
                 watch.StopAfterBuy = (Read(StopAfterBuyKey) ?? "true") == "true";
+                watch.AttemptGapMs = Look(BuyGapKey, (int)TradeWatch.DefaultAttemptGapMs, (int)TradeWatch.MinAttemptGapMs, (int)TradeWatch.MaxAttemptGapMs);
+                watch.AttemptBeforeMs = Look(BuyBeforeKey, (int)TradeWatch.DefaultAttemptBeforeMs, 0, (int)TradeWatch.MaxAttemptBeforeMs);
+                watch.AttemptAfterMs = Look(BuyAfterKey, (int)TradeWatch.DefaultAttemptAfterMs, 0, (int)TradeWatch.MaxAttemptAfterMs);
                 auto.Configure(Interlocked.Read(ref _total), (int)Math.Min(int.MaxValue, Interlocked.Read(ref _rate)));
                 var want = _want;
                 if (want != applied)
