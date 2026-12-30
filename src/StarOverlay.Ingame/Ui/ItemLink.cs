@@ -28,15 +28,38 @@ static class ItemLink
 
     /// <summary>
     /// A shared position in a message: the game's map opens at it, through the game's own chat_main_vm.onClickPositionShare(link) with the link the game
-    /// builds for the message (type 13, PlaceHolderScenePosition). <paramref name="ordinal"/> is which shared position of the message (0 = the first).
+    /// builds for the message (type 13, PlaceHolderScenePosition). A shared master mode score opens its window the same way, through onClickMasterDungeonScore(link) (type 12,
+    /// PlaceHolderMasterMode); the parent the game hands over as well is not read by that window. <paramref name="ordinal"/> is which link of that kind in the
+    /// message (0 = the first).
     /// </summary>
-    internal static bool OpenPosition(string channel, long msgId, int ordinal)
+    internal static bool OpenShared(string channel, long msgId, int ordinal, bool master)
     {
         var type = ChannelType(channel);
         if (type == 0 || msgId == 0 || ordinal < 0) return false;
         try
         {
-            GameLua.Execute(PositionScript.Replace("@TYPE@", type.ToString()).Replace("@MSG@", msgId.ToString()).Replace("@ORDINAL@", ordinal.ToString()));
+            GameLua.Execute(SharedScript.Replace("@TYPE@", type.ToString()).Replace("@MSG@", msgId.ToString()).Replace("@ORDINAL@", ordinal.ToString())
+                .Replace("@KIND@", master ? "12" : "13").Replace("@CLICK@", master ? "onClickMasterDungeonScore" : "onClickPositionShare"));
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The clickable part of a notice or of any other shared thing ("바로가기", a home, a fishing record ...): the game registers its own click handler for the
+    /// message (chat_main_vm.addLinkClick, on the text it draws the message in) and that handler is called with link 1, the only one such a message has. The
+    /// text handed over here only takes the handler; nothing is drawn. A notice the game made itself has no message id and is found by its number (<paramref name="notice"/>).
+    /// </summary>
+    internal static bool OpenOwn(string channel, long msgId, int notice)
+    {
+        var type = ChannelType(channel);
+        if (type == 0 || (msgId == 0 && notice == 0)) return false;
+        try
+        {
+            GameLua.Execute((notice != 0 ? OwnScript.Replace(ByMessage, "entry.NoticeConfigId == " + notice) : OwnScript).Replace("@TYPE@", type.ToString()).Replace("@MSG@", msgId.ToString()));
             return true;
         }
         catch (Exception)
@@ -54,21 +77,44 @@ static class ItemLink
         "길드" => 4,
         "귓속말" => 5,
         "그룹" => 6,
+        "콘텐츠" => 8,
         "초보자" => 9,
+        "시스템" => 99,
         _ => 0,
     };
 
-    const string Script = @"
+    const string ByMessage = "entry.ChitChatMsg and entry.ChitChatMsg.msgId == @MSG@";
+
+    const string FindMessage = @"
 local data = _G.Z.DataMgr.Get('chat_main_data')
 local queue = data:GetChannelQueueByChannelId(@TYPE@)
 local found
 if queue then
   for _, entry in pairs(queue) do
-    if entry.ChitChatMsg and entry.ChitChatMsg.msgId == @MSG@ then found = entry end
+    if " + ByMessage + @" then found = entry end
   end
 end
 if not found then error('message not in the game chat data') end
 local vm = package.loaded['ui.view_model.chat_main_vm']
+";
+
+    // "rect": the game's own message list, which its cards are placed beside
+    const string Anchor = @"
+local function find(parent, name)
+  for i = 0, parent.childCount - 1 do
+    local child = parent:GetChild(i)
+    if child.name == name then return child end
+    local deeper = find(child, name)
+    if deeper then return deeper end
+  end
+end
+local root = UnityEngine.GameObject.Find('zuiroot').transform
+local list = find(root, 'main_chat_pc(Clone)')
+local anchor = list and find(list, 'node_dialogue') or root
+local rect = anchor:GetComponent('RectTransform')
+";
+
+    const string Script = FindMessage + @"
 local captured
 local original = vm.addLinkClick
 vm.addLinkClick = function(_, _, links, message) captured = { links = links, message = message } end
@@ -82,32 +128,11 @@ for _, candidate in pairs(captured.links) do
   if value and value.configId == @ITEM@ then link = candidate break end
 end
 if not link then error('the link is not in the message') end
-local function find(parent, name)
-  for i = 0, parent.childCount - 1 do
-    local child = parent:GetChild(i)
-    if child.name == name then return child end
-    local deeper = find(child, name)
-    if deeper then return deeper end
-  end
-end
-local root = UnityEngine.GameObject.Find('zuiroot').transform
-local list = find(root, 'main_chat_pc(Clone)')
-local anchor = list and find(list, 'node_dialogue') or root
-local rect = anchor:GetComponent('RectTransform')
+" + Anchor + @"
 vm.onClickItemShare(link, rect, captured.message)
 ";
 
-    const string PositionScript = @"
-local data = _G.Z.DataMgr.Get('chat_main_data')
-local queue = data:GetChannelQueueByChannelId(@TYPE@)
-local found
-if queue then
-  for _, entry in pairs(queue) do
-    if entry.ChitChatMsg and entry.ChitChatMsg.msgId == @MSG@ then found = entry end
-  end
-end
-if not found then error('message not in the game chat data') end
-local vm = package.loaded['ui.view_model.chat_main_vm']
+    const string SharedScript = FindMessage + @"
 local captured
 local original = vm.addLinkClick
 vm.addLinkClick = function(_, _, links, message) captured = { links = links, message = message } end
@@ -119,12 +144,21 @@ local link
 local seen = 0
 for i = 1, #captured.links do
   local candidate = captured.links[i]
-  if candidate.type == 13 and candidate.value then
+  if candidate.type == @KIND@ and candidate.value then
     if seen == @ORDINAL@ then link = candidate break end
     seen = seen + 1
   end
 end
-if not link then error('the position is not in the message') end
-vm.onClickPositionShare(link)
+if not link then error('the link is not in the message') end
+vm.@CLICK@(link)
+";
+
+    const string OwnScript = FindMessage + @"
+local click
+local text = { AddListener = function(_, handler) click = handler end }
+" + Anchor + @"
+vm.GetShowMsg(found, text, rect)
+if not click then error('the message has no links') end
+click('1')
 ";
 }

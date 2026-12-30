@@ -22,7 +22,6 @@ public sealed partial class GameCapture : IDisposable
     readonly object _gate = new();
     readonly Dictionary<long, Fighter> _fighters = [];
     readonly Dictionary<long, Monster> _monsters = [];
-    readonly ImagineCatalog _imagineCatalog = new();
     readonly HashSet<long> _fighting = [];
     readonly HashSet<int> _clearedTargets = [];
     readonly HashSet<int> _openTargets = [];
@@ -90,6 +89,9 @@ public sealed partial class GameCapture : IDisposable
             cap.RegisterWorldNotifyHandler(WorldNtf.SyncDungeonDirtyData, OnDungeonDirty);
             cap.RegisterWorldNotifyHandler(WorldNtf.NotifyShowItems, OnShowItems);
             cap.RegisterNotifyHandler((ulong)EServiceId.ChitChatNtf, (uint)ChatNtf.NotifyNewestChitChatMsgs, OnChat);
+            cap.RegisterNotifyHandler((ulong)EServiceId.GrpcTeamNtf, (uint)TeamNtf.NoticeUpdateTeamMemberInfo, OnTeamMembers);
+            cap.RegisterNotifyHandler((ulong)EServiceId.GrpcTeamNtf, (uint)TeamNtf.NotifyJoinTeam, OnTeamJoined);
+            cap.RegisterProxyReturnHandler((uint)EProxyServiceId.World, (uint)WorldCall.GetTeamInfo, OnTeamAnswer);
             cap.RegisterNotifyHandler((ulong)EServiceId.GrpcTeamNtf, (uint)TeamNtf.NotifyApplyJoin, OnApplyJoin);
             cap.RegisterNotifyHandler((ulong)EServiceId.GrpcTeamNtf, (uint)TeamNtf.NotifyTeamJoinApplyChanged, OnApplyChanged);
             cap.RegisterProxyHandler((uint)EProxyServiceId.World, (uint)WorldCall.DealApplyJoin, OnDealApply);
@@ -102,8 +104,8 @@ public sealed partial class GameCapture : IDisposable
 #if DEV_TOOLS
             RegisterPacketDebug(cap);
 #endif
-            LoadImagineCatalog();
             OpenSpecStore();
+            PlayerSpec.Changed += OnPlayerSpec;
             StartSource(cap);
             _cap = cap;
             _timer = new System.Threading.Timer(_ =>
@@ -116,8 +118,7 @@ public sealed partial class GameCapture : IDisposable
                 LoadNames();
                 lock (_gate)
                 {
-                    foreach (var monster in _monsters.Values)
-                        if (monster.Dead) FinishBoss(monster);
+                    EndWhenBossesAreDown();
                 }
             });
         }
@@ -156,6 +157,7 @@ public sealed partial class GameCapture : IDisposable
 
     public void Dispose()
     {
+        PlayerSpec.Changed -= OnPlayerSpec;
         _timer?.Dispose();
         try
         {
@@ -190,30 +192,13 @@ public sealed partial class GameCapture : IDisposable
         return fighter;
     }
 
-    void Publish()
+    internal void Publish()
     {
         LiveFighter[] rows;
         var changed = new List<(long Id, string Spec, bool Check, long FightPoint, bool FarSea, int Season)>();
-        var removed = new List<long>();
         lock (_gate)
         {
             if (!_seen) return;
-            RefreshImagineSpecs();
-            foreach (var pair in _fighters)
-            {
-                var fighter = pair.Value;
-                if (fighter.SpecFromSkill) continue;
-                var charId = pair.Key >> 16;
-                if (!SpecBook.TryGet(charId, out var saved, out var savedCheck, out var savedFight) || !savedCheck) continue;
-                var currentProfession = PartyJobs.ProfessionOf(fighter.Spec);
-                var savedProfession = PartyJobs.ProfessionOf(saved);
-                if (currentProfession != 0 && currentProfession != savedProfession && fighter.FightPoint > savedFight) continue;
-                fighter.Spec = saved;
-                fighter.SpecFromGear = false;
-                fighter.SpecFromImagine = false;
-                fighter.DropSpec = false;
-            }
-
             rows = _fighters
                 .Where(pair => pair.Value.Name.Length > 0 || pair.Value.Damage > 0)
                 .Select(pair => pair.Value.ToLive(pair.Key, pair.Key == _self, _skillNames, _buffMeta, _cooldowns, _imagines))
@@ -222,29 +207,19 @@ public sealed partial class GameCapture : IDisposable
             {
                 var fighter = pair.Value;
                 var charId = pair.Key >> 16;
-                if (fighter.DropSpec)
-                {
-                    fighter.DropSpec = false;
-                    if (charId == 0) continue;
-                    SpecBook.Forget(charId);
-                    LiveParty.Forget(charId);
-                    removed.Add(charId);
-                    continue;
-                }
-
                 if (charId == 0) continue;
                 bool? farSea = fighter.EquipKnown ? IsFarSea(fighter.Weapon) : null;
+                var current = SpecBook.SeasonOf(charId) >= SpecBook.CurrentSeason; // a spec saved in an older season, not seen again, is not written as one of this season
                 if (fighter.Spec.Length > 0)
                 {
                     LiveParty.NoteSeen(charId, fighter.Spec);
-                    var check = fighter.SpecFromSkill;
-                    var classified = check || fighter.SpecFromGear || fighter.SpecFromImagine;
-                    if ((classified || fighter.FightPoint > 0)
+                    var check = fighter.SpecFrom != SpecSource.Saved;
+                    if ((check || (current && fighter.FightPoint > 0))
                         && SpecBook.Remember(charId, fighter.Spec, check, fighter.FightPoint, farSea)
                         && SpecBook.TryGet(charId, out var stored, out var storedCheck, out var storedFight, out var storedSea))
                         changed.Add((charId, stored, storedCheck, storedFight, storedSea, SpecBook.SeasonOf(charId)));
                 }
-                else if (farSea is not null
+                else if (current && farSea is not null
                     && SpecBook.TryGet(charId, out var known, out var knownCheck, out var knownFight, out _)
                     && SpecBook.Remember(charId, known, knownCheck, knownFight, farSea)
                     && SpecBook.TryGet(charId, out var stored, out var storedCheck, out var storedFight, out var storedSea))
@@ -255,7 +230,6 @@ public sealed partial class GameCapture : IDisposable
         }
 
         if (changed.Count > 0) _specStore?.Save(changed);
-        if (removed.Count > 0) _specStore?.Delete(removed);
         LiveCombat.Publish(rows);
     }
 

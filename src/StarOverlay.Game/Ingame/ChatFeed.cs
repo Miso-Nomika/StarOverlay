@@ -142,7 +142,7 @@ public sealed class ChatFeed
         sb.Append(line.Text).Append('\u0001').Append(line.Roman).Append('\u0001').Append(line.Translation).Append('\u0001')
             .Append(line.World).Append('\u0001').Append(line.Time).Append('\u0001').Append(line.Self).Append('\u0001').Append(line.CharId).Append('\u0001').Append(line.MsgId);
         foreach (var link in line.Links)
-            sb.Append('\u0002').Append(link.ItemId).Append('\u0001').Append(link.Name).Append('\u0001').Append(link.Quality).Append('\u0001').Append(link.Token).Append('\u0001').Append(link.Position);
+            sb.Append('\u0002').Append(link.ItemId).Append('\u0001').Append(link.Name).Append('\u0001').Append(link.Quality).Append('\u0001').Append(link.Token).Append('\u0001').Append(link.Position).Append('\u0001').Append(link.Master).Append('\u0001').Append(link.Shared).Append('\u0001').Append(link.Notice);
         return sb.ToString();
     }
 

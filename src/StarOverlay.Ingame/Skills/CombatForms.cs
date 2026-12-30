@@ -51,12 +51,6 @@ static partial class CombatForms
     // what DevFormCheck saw (the text is made in CombatForms.Dev.cs, only while the packet viewer is on)
     const int CheckNoWindow = 0, CheckRanOut = 1, CheckNoChange = 2, CheckOtherBlock = 3, CheckChanged = 4;
     static partial void DevFormCheck(ZEntity entity, bool original, int what, bool airOpen = false, bool groundOpen = false, LogicRuntimeBlock block = null, int opener = 0);
-    static partial void DevStageOnGround(bool toAir);
-    static partial void DevAirFire();
-    static partial void DevCounterFollowUpOff();
-
-    /// <summary>Development build: the low-height check is answered yes now (inside the fire of a skill of the lists).</summary>
-    internal static bool SpoofInFire => _spoofInFire;
 
     /// <summary>
     /// The service told whether "전투 개선" is on, its skills of a fixed form and its options (called on the game's main thread). A hook is in only while what it serves is on (a list with a skill, the
@@ -137,7 +131,6 @@ static partial class CombatForms
             if (useSkill != null) harmony.Patch(useSkill, prefix: new HarmonyMethod(typeof(CombatForms), nameof(BeforeCtrlUseSkill)));
             var helper = AccessTools.TypeByName("StageConditionHelper");
             var onGround = helper == null ? null : AccessTools.Method(helper, "conditionIsInGround");
-            // Priority.First: the development play log's postfix of the same call (Priority.Last) sees the answer after this change
             if (onGround != null) harmony.Patch(onGround, postfix: new HarmonyMethod(typeof(CombatForms), nameof(AfterStageOnGround)) { priority = Priority.First });
         }
         catch (Exception e)
@@ -175,7 +168,6 @@ static partial class CombatForms
         if (skillEnt == null || (_airSkills.Count == 0 && _groundSkills.Count == 0 && _heightSkills.Count == 0)) return; // no skill chosen (or "전투 개선" off): nothing is read
         if (!LowHeightSkill(RowId(skillEnt))) return;
         _spoofInFire = true;
-        DevAirFire();
     }
 
     /// <summary>A finalizer: it runs whatever the fire did (also when it threw), so the low-height check is the game's own again (or that of the fire around this one).</summary>
@@ -260,7 +252,6 @@ static partial class CombatForms
             __result = !__result;
             if (toAir) _stageUntil = 0f; // once: the later checks of the skill (landing) are the game's own
             else _groundStageUntil = 0f;
-            DevStageOnGround(toAir);
             DevFormCheck(__0, original, CheckChanged, airOpen, groundOpen);
         }
         catch (Exception)
@@ -313,7 +304,6 @@ static partial class CombatForms
             if (data == null || data.NextStageIdx != CounterFollowUpStage || data.LogicDataId != CounterStages) return;
             if (!IsPlayer(__0)) return;
             data.NextStageIdx = -1;
-            DevCounterFollowUpOff();
         }
         catch (Exception)
         {

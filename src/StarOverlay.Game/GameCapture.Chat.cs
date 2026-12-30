@@ -18,7 +18,7 @@ namespace StarOverlay.Game;
 
 public sealed partial class GameCapture
 {
-    void OnChat(ReadOnlySpan<byte> payload, ExtraPacketData _)
+    internal void OnChat(ReadOnlySpan<byte> payload, ExtraPacketData _)
     {
         try
         {
@@ -35,15 +35,34 @@ public sealed partial class GameCapture
                 request = NotifyNewestChitChatMsgsRequest.Parser.ParseFrom(payload);
             var message = request?.ChatMsg;
             if (message?.MsgInfo == null) return;
-            var (text, links) = ChatItems.Compose(message.MsgInfo);
-            var name = message.SendCharInfo?.Name ?? "";
-            LiveChat.Add(message.MsgId, LiveChat.ChannelName((int)request!.ChannelType), name, text, links: links, self: IsMine(message.SendCharInfo), charId: message.SendCharInfo?.CharID ?? 0);
+            var channel = (int)request!.ChannelType;
+            if (ChatPhrases.Of(message.MsgInfo) is { } phrase)
+            {
+                if (channel == TopNoticeChannel) return; // the game shows it as a banner over the screen, not in its chat
+                if (phrase.InSystem) channel = SystemChannel;
+            }
+
+            AddChat(message, channel, null);
         }
         catch (Exception ex)
         {
             _lastError = ex.Message;
             Interlocked.Increment(ref _errors);
         }
+    }
+
+    internal const int TopNoticeChannel = 7, SystemChannel = 99; // E.ChatChannelType
+
+    bool AddChat(ChitChatMsg message, int channel, DateTime? at)
+    {
+        var info = message.MsgInfo;
+        var name = message.SendCharInfo?.Name ?? "";
+        var phrase = ChatPhrases.Of(info);
+        var (text, links) = ChatItems.Compose(info, name);
+        var config = info.ChatHypertext?.ConfigId ?? 0;
+        if (string.IsNullOrWhiteSpace(text) || (config != 0 && phrase == null))
+            TraceChat($"{(string.IsNullOrWhiteSpace(text) ? "message not shown" : "message without its sentence")}: channel {channel}, id {message.MsgId}, type {info.MsgType}, config {config}, values {string.Join(",", info.ChatHypertext?.HypertextContents.Select(holder => (int)holder.Type) ?? [])}");
+        return LiveChat.Add(message.MsgId, LiveChat.ChannelName(channel), name, text, at, links: links, self: IsMine(message.SendCharInfo), charId: message.SendCharInfo?.CharID ?? 0, notice: phrase is { Type: not 0 });
     }
 
     /// <summary>
@@ -77,7 +96,7 @@ public sealed partial class GameCapture
 
     /// <summary>Development builds only: one line per history request/answer in chat-diag.txt (at most 1000 lines per run), only while the packet viewer is on.</summary>
     [System.Diagnostics.Conditional("DEV_TOOLS")]
-    static void TraceChat(string text)
+    internal static void TraceChat(string text)
     {
 #if DEV_TOOLS // a release build has neither the calls nor the writer
         if (!PacketDebug.Active || _chatTraceLines >= 1000) return; // the development logs are written only while the packet viewer is on
@@ -149,7 +168,7 @@ public sealed partial class GameCapture
             foreach (var message in reply.MultiMsgList)
             {
                 if (message?.MsgInfo == null) continue;
-                if (LiveChat.Add(message.MsgId, channel, message.SendCharInfo?.Name ?? "", ChatItems.Compose(message.MsgInfo).Text, SaidAt(message.Timestamp), links: ChatItems.Compose(message.MsgInfo).Links, self: IsMine(message.SendCharInfo), charId: message.SendCharInfo?.CharID ?? 0)) added++;
+                if (AddChat(message, type, SaidAt(message.Timestamp))) added++;
             }
 
             TraceChat($"history reply: channel {type} ({channel}), received {reply.MultiMsgList.Count}, added {added}, error code {reply.ErrCode}");

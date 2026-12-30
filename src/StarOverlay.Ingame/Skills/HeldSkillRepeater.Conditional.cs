@@ -60,7 +60,7 @@ static partial class HeldSkillRepeater
     static class Cond
     {
         public static bool Tried;      // a condition skill was fired instead of the skill that was about to go out (in the try that is made now)
-        public static bool Fired;      // ... and the game took it
+        public static bool Fired;      // ... and the game took it and could start it
         static float _failSince;       // since when the game has turned the condition skill down in a row (0: it has not)
         static float _lastTryAt;       // when a condition skill was last fired (a turned-down streak that is older than half a second is over)
 
@@ -151,6 +151,23 @@ static partial class HeldSkillRepeater
         }
     }
 
+    /// <summary>Whether the game would let the skill start now (the running skill or the fall lets go of the character): the check its own fire makes. When it cannot be asked, true: its answer to the fire decides alone.</summary>
+    static bool CanStart(int id)
+    {
+        try
+        {
+            return AskCanStart(id);
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
+    // a method of its own: a name missing in another version of the game throws at the call of this one, inside the catch above
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool AskCanStart(int id) => Player()?.PlayerCtrlComp?.CanSwitchToSkillState(id) ?? true;
+
     /// <summary>
     /// The skill <paramref name="aData"/> is about to go out (a key press or a repeat): when its skill number is the A of a rule and the condition skill D of that rule can be used now, D is
     /// fired in its place by its skill number and A is not (true). Everything is by skill number: no key, slot or key event is involved, so a held key and a fast clicking behave alike.
@@ -161,19 +178,15 @@ static partial class HeldSkillRepeater
         if (_firingCondition || !_active || _rules.Count == 0 || aData == null) return false; // the rules belong to "연속 입력"
         var idA = RowId(aData);
         if (idA <= 0) return false;
-        var ruleIndex = -1;
         Rule waitFor = null; // a rule by a buff whose buff has just appeared and whose D the game turns down only for the moment: A waits for that D instead of going out
-        int waitD = 0;
         foreach (var rule in _rules)
         {
-            ruleIndex++;
             if (!rule.A.Contains(idA)) continue;
             var stacks = rule.Buff > 0 ? BuffStacks(rule.Buff) : 0;
             if (rule.Buff > 0) rule.Met = stacks >= rule.Stacks;
             if (rule.Buff > 0 && stacks < rule.Stacks) // a rule by a buff: only while the character has it (with enough stacks) at this press
             {
                 rule.Spent = false; // the next time the buff appears, its D goes out first again
-                DevConditionRule(idA, ruleIndex, rule, stacks, 0);
                 continue;
             }
 
@@ -188,50 +201,48 @@ static partial class HeldSkillRepeater
                 break;
             }
 
-            DevConditionRule(idA, ruleIndex, rule, stacks, idD);
             if (idD == 0)
             {
                 if (waitFor == null && rule.Buff > 0 && !rule.Spent)
                     foreach (var d in rule.D)
                     {
-                        var shownOff = ConditionShownOffCooldown(d);
-                        DevWaitCheck(idA, d, shownOff); // development build: what each part of the check said (also when A does not wait)
-                        if (!shownOff) continue;
+                        if (!ConditionShownOffCooldown(d)) continue;
                         waitFor = rule;
-                        waitD = d;
                         break;
                     }
 
                 continue;
             }
-            var fired = false;
-            _firingCondition = true;
-            try
+            // the game answers "taken" also when the running skill does not let D start yet. A repeat does not send D then (the game would keep the press and could play it once more later) and counts as
+            // turned down, so D goes out in the first frame it can start; a real press, or a repeat without the pre-input, is sent as ever
+            var canStart = CanStart(idD);
+            var fired = true;
+            if (canStart || !_repeating || !_early)
             {
-                fired = mgr.FirePlaySkillEvent(dData, true, false, false);
-            }
-            finally
-            {
-                _firingCondition = false;
+                _firingCondition = true;
+                try
+                {
+                    fired = mgr.FirePlaySkillEvent(dData, true, false, false);
+                }
+                finally
+                {
+                    _firingCondition = false;
+                }
+
+                _slotScanFrame = -1; // a skill went out: the slots may differ now
+                if (fired) Report(idD);
+                DevConditionFired(idA, idD, fired, dData, aData);
             }
 
-            _slotScanFrame = -1; // a skill went out: the slots may differ now
-            if (fired)
-            {
-                Report(idD);
-                if (rule.Buff > 0) rule.Spent = true;
-            }
+            if (fired && canStart && rule.Buff > 0) rule.Spent = true;
             if (Cond.GaveUp(fired, Time.realtimeSinceStartup))
             {
                 DevConditionGiveUp(idD, idA);
-                DevConditionOutcome(idA, OutcomeGaveUp, idD);
                 return false;
             }
 
             Cond.Tried = true;
-            Cond.Fired = fired;
-            DevConditionFired(idA, idD, fired, dData, aData);
-            DevConditionOutcome(idA, OutcomeFired, idD, fired);
+            Cond.Fired = fired && canStart;
             return true;
         }
 
@@ -242,17 +253,14 @@ static partial class HeldSkillRepeater
             if (Cond.GaveUp(false, Time.realtimeSinceStartup))
             {
                 waitFor.Spent = true;
-                DevConditionOutcome(idA, OutcomeGaveUpWait, waitD);
                 return false;
             }
 
             Cond.Tried = true;
             Cond.Fired = false;
-            DevConditionWait(idA, waitD);
             return true;
         }
 
-        DevConditionOutcome(idA, OutcomeNoRule);
         return false;
     }
 }

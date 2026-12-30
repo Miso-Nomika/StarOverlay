@@ -452,8 +452,10 @@ static class GameChatUi
         Watch(_mainLayer);
         var found = ChatIn(_mainLayer);
         if (found == null) return null;
+        var isNew = found != _lastChat;
         _lastChat = found;
         if (found.gameObject.activeInHierarchy) _chat = found;
+        if (isNew) ClientNotices.Install();
         return _chat;
     }
 
@@ -513,8 +515,10 @@ static class GameChatUi
         }
 
         if (made == null) return;
+        var isNew = made != _lastChat;
         _lastChat = made;
         if (made.gameObject.activeInHierarchy) _chat = made;
+        if (isNew) ClientNotices.Install();
         GameChatInput.ChatMade(made);
     }
 

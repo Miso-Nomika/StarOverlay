@@ -87,8 +87,6 @@ static class CollectBridge
         }
     }
 
-    static System.Reflection.PropertyInfo _statesProperty;
-
     /// <summary>"states|n|mark" and a line break: the collectables (type 16) of the personal states and a mark of their uids, states and times; empty when there are none to read.</summary>
     static string StatesMark()
     {
@@ -113,22 +111,8 @@ static class CollectBridge
         }
     }
 
-    static ServerStateEntityMgr StatesManager()
-    {
-        if (_statesProperty == null)
-        {
-            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.FlattenHierarchy;
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                var property = assembly.GetType("Panda.ZGame.ServerStateEntityMgr")?.GetProperty("Instance", flags);
-                if (property == null) continue;
-                _statesProperty = property;
-                break;
-            }
-        }
-
-        return _statesProperty?.GetValue(null) as ServerStateEntityMgr;
-    }
+    /// <summary>The game's keeper of the states, or null while the game has none. Its Instance makes one on the spot when there is none, which breaks the login: IsCreated is asked first (as TargetAssistBridge.Manager).</summary>
+    static ServerStateEntityMgr StatesManager() => ServerStateEntityMgr.IsCreated ? ServerStateEntityMgr.Instance : null;
 
     /// <summary>
     /// "collect.states": the collectables (type 16) of what the game keeps of the character's own states the server told for the scene (ServerStateEntityMgr

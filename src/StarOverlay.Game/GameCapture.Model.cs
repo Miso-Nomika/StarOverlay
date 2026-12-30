@@ -43,13 +43,20 @@ public sealed partial class GameCapture
         public int Id;
         public bool SeenAlive;
         public bool Dead;
-        public bool Closed;
+        public bool Closed; // its death already ended a fight
         public long MaxHp;
-        public int CombatState = -1;
-        public int BattleShow = -1;
+        public long Hp = -1; // the last health the server told; -1: none yet
+        public bool Gone; // went away without dying
 
         /// <summary>The lowest share of its health the monster was seen at (1 = never hurt).</summary>
         public double Lowest = 1;
+    }
+
+    enum Sight
+    {
+        Unknown, // only hits of the player were seen
+        In,
+        Out,
     }
 
     sealed class Fighter
@@ -57,16 +64,18 @@ public sealed partial class GameCapture
         public string Name = "";
         public int ProfessionId;
         public string Spec = "";
-        public bool SpecFromSkill;
-        public bool SpecFromGear;
-        public bool SpecFromImagine;
-        public bool DropSpec;
-        public string[] Accessory = [];
+        public SpecSource SpecFrom;
+        public string ProvenSpec = ""; // the spec a used skill proved, or the last spec buff
+        public List<(int Uuid, string Spec)> SpecBuffs { get; } = []; // the spec buffs the player has now, the newest last
         public (int Id, int Slot)[] Equips = [];
         public long FightPoint;
         public int Season;
         public long Damage;
-        public bool Dead;
+        public bool Dead; // as told in sight
+        public bool? FarDead; // as the party packets told it out of sight, until something is told in sight again
+        public bool ShownDead => FarDead ?? Dead;
+        public Sight Sight;
+        public int State = -1; // the last EActorState the server told; -1: none
         public string Weapon = "";
         public bool EquipKnown;
         public float X;
@@ -105,7 +114,7 @@ public sealed partial class GameCapture
                 FightPoint,
                 Season,
                 Damage,
-                Dead,
+                ShownDead,
                 self,
                 Weapon,
                 skills,

@@ -9,7 +9,7 @@ public sealed partial class MeterSession
     private static readonly JsonSerializerOptions RecordJson = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // Korean as it is: half the size
     };
 
     private readonly Dictionary<string, Dictionary<string, SkillSnap>> _skillBaseline = new(StringComparer.Ordinal);
@@ -20,6 +20,11 @@ public sealed partial class MeterSession
     private string _selfName = "";
     private FightDraft? _draft;
     private DateTime _saved = DateTime.MinValue;
+    private long _savedDamage;
+    private DateTime _opened;
+
+    /// <summary>How often a running fight is written: what a crash can cost. The end of a fight is always written.</summary>
+    private static readonly TimeSpan SaveEvery = TimeSpan.FromSeconds(10);
 
     public string Folder()
     {
@@ -48,12 +53,12 @@ public sealed partial class MeterSession
                 }
 
                 if (saved is null || string.IsNullOrEmpty(saved.Id)) continue;
-                if (_draft is not null && saved.Id == _draft.Id) continue;
+                if (_draft?.Id == saved.Id || _finished.Any(record => record.Id == saved.Id)) continue;
                 records.Add(ToView(saved) with { Current = false });
             }
         }
 
-        records.AddRange(_finished.Where(record => records.All(existing => existing.Id != record.Id)));
+        records.AddRange(_finished);
         return records.OrderByDescending(record => record.Started).ToArray();
     }
 
@@ -65,6 +70,12 @@ public sealed partial class MeterSession
         {
             heads.Add(new EncounterHead(_draft.Id, _draft.Name, _draft.Started, true));
             seen.Add(_draft.Id);
+        }
+
+        foreach (var record in _finished) // could not be written: what the file says is older
+        {
+            if (!seen.Add(record.Id)) continue;
+            heads.Add(new EncounterHead(record.Id, record.Name, record.Started, false, record.EndReason, record.Ended, record.MeterSeconds));
         }
 
         if (!string.IsNullOrEmpty(_game))
@@ -85,12 +96,6 @@ public sealed partial class MeterSession
                 foreach (var stale in _heads.Keys.Where(path => !files.Contains(path)).ToArray())
                     _heads.Remove(stale);
             }
-        }
-
-        foreach (var record in _finished)
-        {
-            if (!seen.Add(record.Id)) continue;
-            heads.Add(new EncounterHead(record.Id, record.Name, record.Started, false, record.EndReason));
         }
 
         return heads.OrderByDescending(head => head.Started).ToArray();
@@ -137,7 +142,7 @@ public sealed partial class MeterSession
         return head;
     }
 
-    private static EncounterHead? ReadHead(FileInfo info)
+    private EncounterHead? ReadHead(FileInfo info)
     {
         try
         {
@@ -149,6 +154,8 @@ public sealed partial class MeterSession
             var name = "";
             var endReason = "";
             var started = DateTime.MinValue;
+            DateTime? ended = null;
+            double? meterSeconds = null;
             var current = false;
             var depth = 0;
             var property = "";
@@ -187,6 +194,12 @@ public sealed partial class MeterSession
                         case JsonTokenType.String when depth == 1 && property == "started":
                             if (reader.TryGetDateTime(out var when)) started = when;
                             break;
+                        case JsonTokenType.String when depth == 1 && property == "ended":
+                            if (reader.TryGetDateTime(out var end)) ended = end;
+                            break;
+                        case JsonTokenType.Number when depth == 1 && property == "meterSeconds":
+                            if (reader.TryGetDouble(out var shown)) meterSeconds = shown;
+                            break;
                         case JsonTokenType.True when depth == 1 && property == "current":
                             current = true;
                             break;
@@ -210,33 +223,12 @@ public sealed partial class MeterSession
 
             if (id.Length == 0) id = Path.GetFileNameWithoutExtension(info.Name);
             if (id.Length == 0) return null;
-            return new EncounterHead(id, name, started, current, endReason);
+            // a file that says "current" is a fight that was cut off (a crash), unless another running game writes it now: then it is newer than this session
+            return new EncounterHead(id, name, started, current && info.LastWriteTimeUtc >= _opened, endReason, ended, meterSeconds);
         }
         catch (Exception ex) when (ex is IOException or JsonException)
         {
             return null;
-        }
-    }
-
-    private void NoteSelf()
-    {
-        var marked = _players.FirstOrDefault(player => player.Self);
-        if (marked is not null)
-        {
-            _selfName = marked.Name;
-            return;
-        }
-
-        var selfPath = Path.Combine(_game, "bpsr", "state", "self.json");
-        if (!File.Exists(selfPath)) return;
-        try
-        {
-            using var document = JsonDocument.Parse(File.ReadAllText(selfPath));
-            var name = Text(document.RootElement, "name").Trim();
-            if (name.Length > 0) _selfName = name;
-        }
-        catch (Exception ex) when (ex is IOException or JsonException)
-        {
         }
     }
 
@@ -248,7 +240,6 @@ public sealed partial class MeterSession
         if (_draft is null && !_placeRecordable) return;
         var second = Math.Max(0, (int)(DateTime.UtcNow - _started).TotalSeconds);
         var elapsed = Math.Max(1, (DateTime.UtcNow - _started).TotalSeconds);
-        var wrote = false;
         foreach (var player in _players)
         {
             var damage = ShownDamage(player);
@@ -284,10 +275,9 @@ public sealed partial class MeterSession
                 Luckies = skill.Luckies,
             }).ToList();
             NoteBuffs(entry, player, second);
-            wrote = true;
         }
 
-        if (wrote && DateTime.UtcNow - _saved >= TimeSpan.FromSeconds(1)) SaveDraft();
+        if (_draft is not null && DateTime.UtcNow - _saved >= SaveEvery && _draft.Players.Sum(player => player.TotalDamage) != _savedDamage) SaveDraft();
     }
 
     private FightPlayer Entry(PlayerSnap player)
@@ -337,10 +327,10 @@ public sealed partial class MeterSession
 
     private void NoteBuffs(FightPlayer entry, PlayerSnap player, int second)
     {
-        if (!_knownBuffs.TryGetValue(player.Name, out var known))
+        if (!_knownBuffs.TryGetValue(Key(player), out var known))
         {
             known = new Dictionary<string, BuffSnap>(StringComparer.Ordinal);
-            _knownBuffs[player.Name] = known;
+            _knownBuffs[Key(player)] = known;
         }
 
         var active = player.Buffs
@@ -387,7 +377,7 @@ public sealed partial class MeterSession
 
     private List<SkillSnap> ShownSkills(PlayerSnap player)
     {
-        _skillBaseline.TryGetValue(player.Name, out var baselines);
+        _skillBaseline.TryGetValue(Key(player), out var baselines);
         var shown = new List<SkillSnap>();
         foreach (var skill in player.Skills)
         {
@@ -414,7 +404,7 @@ public sealed partial class MeterSession
             var map = new Dictionary<string, SkillSnap>(StringComparer.Ordinal);
             foreach (var skill in player.Skills)
                 map[SkillKey(skill)] = skill;
-            _skillBaseline[player.Name] = map;
+            _skillBaseline[Key(player)] = map;
         }
     }
 
@@ -452,7 +442,7 @@ public sealed partial class MeterSession
         EncounterEndKind.Wipe => "전멸",
         EncounterEndKind.VaultClear => "던전 클리어",
         EncounterEndKind.VaultFail => "던전 실패",
-        _ => "전투 종료",
+        _ => "",
     };
 
     private void FinishDraft(EncounterEndKind kind)
@@ -470,15 +460,20 @@ public sealed partial class MeterSession
 
     private bool SaveDraft()
     {
-        if (_draft is null || string.IsNullOrEmpty(_game)) return false;
+        if (_draft is null) return false;
+        _draft.MeterSeconds = Math.Max(0, (DateTime.UtcNow - _started).TotalSeconds); // the last save comes before the clock is held again
+        if (string.IsNullOrEmpty(_game)) return false;
         try
         {
             var path = Path.Combine(Folder(), _draft.Id + ".json");
-            File.WriteAllText(path, JsonSerializer.Serialize(_draft, RecordJson));
+            var part = path + ".part"; // written beside it first: a crash in the middle leaves the last whole one
+            using (var file = File.Create(part)) JsonSerializer.Serialize(file, _draft, RecordJson);
+            File.Move(part, path, overwrite: true);
             _saved = DateTime.UtcNow;
+            _savedDamage = _draft.Players.Sum(player => player.TotalDamage);
             return true;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }
@@ -520,7 +515,8 @@ public sealed partial class MeterSession
             draft.Current,
             views.Sum(player => player.TotalDamage),
             views,
-            draft.EndReason);
+            draft.EndReason,
+            draft.MeterSeconds);
     }
 
     private static List<FightPlayer> LegacyPlayers(FightDraft draft)
@@ -550,6 +546,9 @@ public sealed partial class MeterSession
         public DateTime Started { get; set; }
 
         public DateTime? Ended { get; set; }
+
+        /// <summary>The time the meter window showed when this was saved (its clock can start before the first damage); null in older records. Before the player list, for the list.</summary>
+        public double? MeterSeconds { get; set; }
 
         public bool Current { get; set; }
 

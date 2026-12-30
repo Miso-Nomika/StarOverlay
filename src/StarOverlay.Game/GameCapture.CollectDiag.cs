@@ -3,108 +3,92 @@ using Zproto;
 namespace StarOverlay.Game;
 
 /// <summary>
-/// Development builds only, while the packet viewer is on (scene-diag.txt in %LOCALAPPDATA%\StarOverlay): what the server tells about a scene and its collectables, to find out whether it says anywhere which
-/// treasure chests a character opened. Written: every attribute of the scene when a scene is entered (id, name, length and the first bytes), every collectable
-/// (entity type 16) the server sends with its attributes, and every collectable it takes away with the reason. At most 4000 lines per run.
+/// Development builds only, while the packet viewer is on (scene-diag.txt in %LOCALAPPDATA%\StarOverlay): what decides when a fight ends (lines "fight") and what tells the death of a player
+/// (lines "life"). The lines "party" of GameCapture.TeamDiag.cs go to the same file. Each kind has a limit of its own.
 /// </summary>
 public sealed partial class GameCapture
 {
 #if DEV_TOOLS
-    static int _sceneTraceLines;
+    static int _fightTraceLines;
+    string _bossesLeft = "";
 #endif
 
+    /// <summary>What decides when a fight ends (bosses coming, going, dying, and the end itself), with a limit of its own.</summary>
     [System.Diagnostics.Conditional("DEV_TOOLS")]
-    static void TraceSceneAttrs(string where, AttrCollection? attrs)
+    void TraceFight(string text)
     {
 #if DEV_TOOLS
-        if (!StarOverlay.Framework.PacketDebug.Active) return; // written only while the packet viewer is on: nothing is read for it otherwise
+        if (!StarOverlay.Framework.PacketDebug.Active || _fightTraceLines >= 4000) return;
+        _fightTraceLines++;
+        WriteScene($"fight scene={_sceneId} {text}");
 #endif
-        if (attrs?.Attrs == null) return;
-        TraceScene($"{where}: {attrs.Attrs.Count} attrs");
-        foreach (var attr in attrs.Attrs)
-        {
-            var raw = attr.RawData?.ToByteArray() ?? [];
-            TraceScene($"  attr {attr.Id} {(EAttrType)attr.Id} len {raw.Length} {Convert.ToHexString(raw, 0, Math.Min(raw.Length, 64))}");
-        }
     }
 
     [System.Diagnostics.Conditional("DEV_TOOLS")]
-    static void TraceCollectAppear(Entity entity)
+    void TraceBoss(string what, long uuid, Monster monster, long before = -1)
     {
 #if DEV_TOOLS
-        if (!StarOverlay.Framework.PacketDebug.Active) return; // written only while the packet viewer is on: nothing is read for it otherwise
+        if (!StarOverlay.Framework.PacketDebug.Active || !_bosses.Contains(monster.Id)) return;
+        TraceFight($"boss {monster.Id} uuid {uuid} {what} (health {monster.Hp}{(before >= 0 ? " before " + before : "")} of {monster.MaxHp}, lowest {monster.Lowest:P0}, seenAlive={monster.SeenAlive} dead={monster.Dead} closed={monster.Closed})");
 #endif
-        if (((entity.Uuid >> 6) & 31) != (long)EEntityType.EntCollection) return;
-        var attrs = entity.Attrs?.Attrs;
-        var text = attrs == null ? "" : string.Join(" ", attrs.Select(a => $"{a.Id}:{(EAttrType)a.Id}={Convert.ToHexString(a.RawData?.ToByteArray() ?? [], 0, Math.Min(a.RawData?.Length ?? 0, 16))}"));
-        TraceScene($"collect appear uid {entity.Uuid >> 16} uuid {entity.Uuid} type {entity.AppearType} {text}");
     }
 
+    /// <summary>A kill that does not end the fight: the bosses that are still there, with their last health (written when the list changes).</summary>
     [System.Diagnostics.Conditional("DEV_TOOLS")]
-    static void TraceCollectGone(DisappearEntity gone)
+    void TraceBossesLeft()
     {
 #if DEV_TOOLS
-        if (!StarOverlay.Framework.PacketDebug.Active) return; // written only while the packet viewer is on: nothing is read for it otherwise
+        if (!StarOverlay.Framework.PacketDebug.Active) return;
+        var left = _monsters.Where(pair => pair.Value is { SeenAlive: true, Dead: false, Gone: false } && _bosses.Contains(pair.Value.Id)).ToList();
+        var ids = string.Join(",", left.Select(pair => pair.Key));
+        if (_bossesLeft == ids) return;
+        _bossesLeft = ids;
+        TraceFight("a boss is dead, the end waits for " + string.Join(", ", left.Select(pair => $"{pair.Value.Id} uuid {pair.Key} health {pair.Value.Hp}")));
 #endif
-        if (((gone.Uuid >> 6) & 31) != (long)EEntityType.EntCollection) return;
-        TraceScene($"collect gone uid {gone.Uuid >> 16} uuid {gone.Uuid} type {gone.Type}");
     }
 
-#if DEV_TOOLS
     /// <summary>
-    /// Development builds only: the interaction calls the client sends (World.Interaction, InteractionActionEnd, PersonalObjectAction) with every field, and the
-    /// server's answer (error code) to each, to scene-diag.txt. Also counted in the packet viewer as before (a handled call no longer reaches its catch-all).
+    /// What tells that a player is dead or alive again, in the order it comes: the health, the state and the killing hit around a death (nothing about a living player), with a limit of its own.
+    /// People are told apart by a hash of this run.
     /// </summary>
-    static void RegisterCollectDiag(BPSR_ZDPSLib.NetCap cap)
-    {
-        uint world = (uint)BPSR_ZDPSLib.EProxyServiceId.World;
-        var calls = new (BPSR_ZDPSLib.ServiceMethods.WorldProxy Method, Func<byte[], string> Read)[]
-        {
-            (BPSR_ZDPSLib.ServiceMethods.WorldProxy.Interaction, b => World.Types.Interaction.Parser.ParseFrom(b).ToString()),
-            (BPSR_ZDPSLib.ServiceMethods.WorldProxy.InteractionActionEnd, b => World.Types.InteractionActionEnd.Parser.ParseFrom(b).ToString()),
-            (BPSR_ZDPSLib.ServiceMethods.WorldProxy.PersonalObjectAction, b => World.Types.PersonalObjectAction.Parser.ParseFrom(b).ToString()),
-        };
-        foreach (var (method, read) in calls)
-        {
-            var name = method.ToString();
-            cap.RegisterProxyHandler(world, (uint)method, (payload, returnUid, extra) =>
-            {
-                if (!StarOverlay.Framework.PacketDebug.Active) return; // the packet viewer off: nothing is read or counted
-                var bytes = payload.ToArray();
-                string text;
-                try { text = read(bytes); } catch (Exception) { text = "(unreadable)"; }
-                TraceScene($"call {name} #{returnUid} {text} bytes {Convert.ToHexString(bytes)}");
-                StarOverlay.Framework.PacketDebug.Record("호출 " + name, "", extra.ArrivalTime);
-            });
-            cap.RegisterProxyReturnHandler(world, (uint)method, (payload, returnUid, _) =>
-            {
-                if (!StarOverlay.Framework.PacketDebug.Active) return;
-                var bytes = payload.ToArray();
-                string text;
-                try { text = World.Types.Interaction_Ret.Parser.ParseFrom(bytes).Ret.ToString(); } catch (Exception) { text = "(unreadable)"; }
-                TraceScene($"return {name} #{returnUid} {text} bytes {Convert.ToHexString(bytes)}");
-            });
-        }
-    }
-#endif
+    partial void TraceLife(long uuid, Fighter fighter, string what, long value, bool before);
 
-    [System.Diagnostics.Conditional("DEV_TOOLS")]
-    static void TraceScene(string text)
-    {
 #if DEV_TOOLS
-        if (!StarOverlay.Framework.PacketDebug.Active || _sceneTraceLines >= 4000) return;
-        _sceneTraceLines++;
+    int _lifeTraceLines;
+    static readonly byte[] LifeSalt = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16);
+
+    static string Anonymous(long charId) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData([.. LifeSalt, .. BitConverter.GetBytes(charId)]), 0, 4);
+
+    partial void TraceLife(long uuid, Fighter fighter, string what, long value, bool before)
+    {
+        if (!before && !fighter.Dead || !StarOverlay.Framework.PacketDebug.Active || _lifeTraceLines >= 2000) return;
+        _lifeTraceLines++;
+        var text = what switch
+        {
+            "state" => ((EActorState)value).ToString(),
+            "gone" => ((EDisappearType)value).ToString(),
+            _ => value.ToString(),
+        };
+        WriteScene($"life scene={_sceneId} {Anonymous(uuid >> 16)}{(uuid == _self ? " (me)" : "")} {what} {text}: dead {before} -> {fighter.Dead} (last state {fighter.State})");
+    }
+
+    /// <summary>The file the lines go to (tests use one of their own).</summary>
+    static string SceneTraceFile { get; set; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarOverlay", "scene-diag.txt");
+
+    static void WriteScene(string text)
+    {
         try
         {
-            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarOverlay");
-            Directory.CreateDirectory(folder);
-            using var file = new FileStream(Path.Combine(folder, "scene-diag.txt"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            Directory.CreateDirectory(Path.GetDirectoryName(SceneTraceFile)!);
+            using var file = new FileStream(SceneTraceFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
             var bytes = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:HH:mm:ss.fff} {text}{Environment.NewLine}");
             file.Write(bytes, 0, bytes.Length);
         }
         catch (Exception)
         {
         }
-#endif
     }
+#endif
 }

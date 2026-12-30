@@ -124,7 +124,7 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
                 if (meter.Combat)
                 {
                     widget.Place = LiveCombat.Place.Length == 0 ? "위치 확인 중" : LiveCombat.Place;
-                    widget.Elapsed = FormatElapsed(LiveCombat.Started);
+                    widget.Elapsed = FormatElapsed(DateTime.UtcNow - LiveCombat.Started);
                 }
 
                 if (meter.Feed != null && !meter.Combat)
@@ -272,16 +272,16 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         var list = new List<ChatLineDto>(lines.Count);
         foreach (var line in lines)
         {
-            var (roman, translation) = SafeGloss(line, seen.Contains(LineId(line)));
+            var (roman, translation) = line.Notice ? ("", "") : SafeGloss(line, seen.Contains(LineId(line)));
             list.Add(ToChatLine(line, roman, translation));
         }
 
         return list;
     }
 
-    static string FormatElapsed(DateTime started)
+    /// <summary>A fight's time as the meter shows it: m:ss, from an hour on h:mm:ss.</summary>
+    internal static string FormatElapsed(TimeSpan span)
     {
-        var span = DateTime.UtcNow - started;
         if (span < TimeSpan.Zero) span = TimeSpan.Zero;
         return span.TotalHours >= 1
             ? $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}"
@@ -530,7 +530,7 @@ public sealed class UiSnapshotBuilder(IIngameHooks hooks, LayoutStore layouts)
         MsgId = line.MsgId,
         Links = (line.Links ?? []).Select(link =>
         {
-            if (link.Place.Length > 0) return new ChatLinkDto { Name = link.Place, Token = ChatItems.Token(link), Position = true };
+            if (link.Place.Length > 0) return new ChatLinkDto { Name = link.Place, Token = ChatItems.Token(link), Position = !link.Master && !link.Shared, Master = link.Master, Shared = link.Shared, Notice = link.Notice };
             var item = ItemBook.Find(link.ItemId);
             return new ChatLinkDto
             {

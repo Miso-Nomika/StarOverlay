@@ -125,16 +125,6 @@ public static class LiveParty
         if (Active) Changed?.Invoke(); // the agent learns whose master score is wanted
     }
 
-    public static void Forget(long charId)
-    {
-        if (charId == 0) return;
-        lock (Gate)
-        {
-            _seenById.Remove(charId);
-            if (ApplyKnown()) Publish();
-        }
-    }
-
     public static void NoteSeen(long charId, string spec)
     {
         if (charId == 0 || !PartyJobs.IsSpec(spec)) return;
@@ -210,7 +200,8 @@ public static class LiveParty
         var family = PartyJobs.Normalize(person.ProfessionId);
         // the saved spec is shown only for the same profession, from the current season on (an older season's gear and spec are history), and when
         // the applicant's fight power is not below the saved one (a lower power means the build was changed since)
-        if (person.CharId != 0 && family != 0 && SpecBook.TryGet(person.CharId, out var saved, out _, out var savedFight)
+        if (person.CharId != 0 && family != 0 && SpecBook.TryGet(person.CharId, out var saved, out var check, out var savedFight)
+            && check
             && SpecBook.SeasonOf(person.CharId) >= SpecBook.CurrentSeason
             && PartyJobs.ProfessionOf(saved) == family
             && person.FightPoint >= savedFight)

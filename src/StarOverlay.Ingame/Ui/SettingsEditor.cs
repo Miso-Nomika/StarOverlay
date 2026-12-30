@@ -219,7 +219,7 @@ internal sealed partial class SettingsView
             else ChoiceLine(rowsWindow.Content.transform, editor, line.Row, line.Choice, rowTop, ew);
         }
 
-        rowsWindow.Sync = ScrollBar(rowRegion.transform, bw, 0, view, (int)content, (int)view, (int)_eScroll);
+        rowsWindow.Sync = ScrollBar("edit-rows", rowRegion.transform, bw, 0, view, content, EditRowHeight, () => _eScroll);
 
         if (_help && hasHelp)
         {
@@ -229,6 +229,7 @@ internal sealed partial class SettingsView
             help.enableWordWrapping = true;
             help.alignment = TextAlignmentOptions.TopLeft;
             help.raycastTarget = false;
+            _barsUsed.Remove("edit-rows"); // the note lies over the rows and their bar
         }
 
         var lower = listH + 10; // air between the rows and the lower part
@@ -698,8 +699,8 @@ internal sealed partial class SettingsView
             UiKit.Stretch(picture.gameObject, 3, 3, 3, 3);
         }
 
-        var pickBar = ScrollBar(region.transform, bw, 0, gridView, (int)gridContent, (int)gridView, (int)_pickScroll);
-        string PickNote(double position) => $"{(int)Math.Floor(position / cell) + 1}-{Math.Min(totalRows, (int)Math.Ceiling((position + gridView) / cell))} / {totalRows}줄 (휠로 넘기기)";
+        var pickBar = ScrollBar("picker", region.transform, bw, 0, gridView, gridContent, cell, () => _pickScroll);
+        string PickNote(double position) => $"{(int)Math.Floor(position / cell) + 1}-{Math.Min(totalRows, (int)Math.Ceiling((position + gridView) / cell))} / {totalRows}줄 (휠·드래그로 넘기기)";
         TextMeshProUGUI pickNote = null;
         if (maxScroll > 0)
             pickNote = Text(_body.transform, PickNote(_pickScroll), bw - 260, bh - 16, 256, 16, 11, new Color(0.62f, 0.68f, 0.76f, 1f), TextAlignmentOptions.MidlineRight);
@@ -751,7 +752,7 @@ internal sealed partial class SettingsView
                 Text(row.transform, Esc(candidate.Detail), cw * 0.5, 0, cw * 0.5 - 34, rowH - 2, 12, new Color(0.55f, 0.6f, 0.68f, 1f), TextAlignmentOptions.MidlineRight);
         }
 
-        candidatesWindow.Sync = ScrollBar(region.transform, w, 0, view, (int)content, (int)view, (int)_cScroll);
+        candidatesWindow.Sync = ScrollBar("edit-candidates", region.transform, w, 0, view, content, rowH, () => _cScroll);
     }
 
     void Keypad(WidgetDto editor, double x, double y, double w, double h)

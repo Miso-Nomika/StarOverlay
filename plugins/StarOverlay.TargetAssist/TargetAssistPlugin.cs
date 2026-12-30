@@ -40,7 +40,7 @@ public sealed class TargetAssistPlugin : IPlugin
     private AirSkillModel? _air;
     private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("target.assist", "전투 개선 <dev>", "0.4.16");
+    public PluginInfo Info { get; } = new("target.assist", "전투 개선 <dev>", "0.4.17");
 
     public void Load(IPluginContext context)
     {

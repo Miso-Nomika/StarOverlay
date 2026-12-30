@@ -45,4 +45,13 @@ public static class MeterColors
     /// <summary>0 = the default text colour.</summary>
     public static int Text(bool self, string weapon) =>
         self ? SelfText : IsFury(weapon ?? "") ? FuryText : IsFarSea(weapon ?? "") ? FarSeaText : 0;
+
+    /// <summary>The colour of somebody who is dead: half the own colour (0: white), half the grey #808080.</summary>
+    public static int Dead(int text)
+    {
+        if (text == 0) text = 0xFFFFFF;
+        return Half(16) | Half(8) | Half(0);
+
+        int Half(int shift) => (((text >> shift) & 0xFF) + 0x80) / 2 << shift;
+    }
 }

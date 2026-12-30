@@ -10,7 +10,7 @@ public sealed class PacketDebugPlugin : IPlugin
 {
     private const int Lines = 14;
 
-    public PluginInfo Info { get; } = new("packet.debug", "패킷 보기 <dev>", "0.4.16");
+    public PluginInfo Info { get; } = new("packet.debug", "패킷 보기 <dev>", "0.4.17");
 
     public void Load(IPluginContext context)
     {

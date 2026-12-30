@@ -6,13 +6,13 @@ using static StarOverlay.Ingame.Skills.SkillGame;
 
 namespace StarOverlay.Ingame.Skills;
 
-/// <summary>Development build only: the logs of "전투 개선"'s skill parts (form-diag.txt, and lines of the shared play log of HeldSkillRepeater.Dev.cs).</summary>
+/// <summary>Development build only: the logs of "전투 개선"'s skill parts (form-diag.txt).</summary>
 static partial class CombatForms
 {
     static int _formDiagLines;
     static string _formDiagPath;
 
-    /// <summary>One line of form-diag.txt (%LOCALAPPDATA%\StarOverlay, like condition-diag.txt: the game folder may not be writable): "HH:mm:ss.fff text", at most 3000 lines per run of the game, only while the packet viewer is on.</summary>
+    /// <summary>One line of form-diag.txt (%LOCALAPPDATA%\StarOverlay: the game folder may not be writable): "HH:mm:ss.fff text", at most 3000 lines per run of the game, only while the packet viewer is on.</summary>
     static void FormLog(string text)
     {
         if (!StarOverlay.Ingame.Ui.StickerCache.DevLogActive || _formDiagLines >= 3000) return;
@@ -94,21 +94,6 @@ static partial class CombatForms
         catch (Exception)
         {
         }
-    }
-
-    static partial void DevStageOnGround(bool toAir)
-    {
-        if (HeldSkillRepeater.DevOff) return;
-        HeldSkillRepeater.PlayLog($"play: the stage condition 'on the ground' was answered {(toAir ? "no" : "yes")} for the player (땅/공중 형태 flipped the game's answer)");
-    }
-
-    /// <summary>A skill of the lists is fired: the play log is open for 1.5 s.</summary>
-    static partial void DevAirFire() => HeldSkillRepeater.OpenPlayWindow(1.5f);
-
-    static partial void DevCounterFollowUpOff()
-    {
-        if (HeldSkillRepeater.DevOff) return;
-        HeldSkillRepeater.PlayLog($"play: 후속 끄기: next stage 3 -> -1; {HeldSkillRepeater.PlayState()}");
     }
 }
 #endif

@@ -17,6 +17,78 @@ namespace StarOverlay.Game;
 
 public sealed partial class GameCapture
 {
+    internal void OnTeamMembers(ReadOnlySpan<byte> payload, ExtraPacketData _)
+    {
+        try
+        {
+            var members = GrpcTeamNtf.Types.NoticeUpdateTeamMemberInfo.Parser.ParseFrom(payload).VRequest?.TeamMemberSyncDatas;
+            if (members != null) NoteTeamMembers(members.Select(member => (member.CharId, member)));
+        }
+        catch (Exception ex)
+        {
+            _lastError = ex.Message;
+            Interlocked.Increment(ref _errors);
+        }
+
+        TraceTeam("update", payload);
+    }
+
+    internal void OnTeamJoined(ReadOnlySpan<byte> payload, ExtraPacketData _)
+    {
+        try
+        {
+            var members = GrpcTeamNtf.Types.NotifyJoinTeam.Parser.ParseFrom(payload).VRequest?.MemberSyncDatas;
+            if (members != null) NoteTeamMembers(members.Select(pair => (pair.Key, pair.Value)));
+        }
+        catch (Exception ex)
+        {
+            _lastError = ex.Message;
+            Interlocked.Increment(ref _errors);
+        }
+
+        TraceTeam("join", payload);
+    }
+
+    /// <summary>The answer to the team query the game itself makes (when a place is entered and when the team window opens).</summary>
+    internal void OnTeamAnswer(ReadOnlySpan<byte> payload, uint _, ExtraPacketData __)
+    {
+        try
+        {
+            var members = World.Types.GetTeamInfo_Ret.Parser.ParseFrom(payload).Ret?.MemberFastSyncData;
+            if (members != null) NoteTeamMembers(members.Select(pair => (pair.Key, pair.Value)));
+        }
+        catch (Exception ex)
+        {
+            _lastError = ex.Message;
+            Interlocked.Increment(ref _errors);
+        }
+
+        TraceTeam("query", payload);
+    }
+
+    /// <summary>
+    /// Whether a party member out of sight is dead. In sight the player's own entity tells it, and at once: the party packets come about once a minute (measured) and are not used then. Only for someone the
+    /// meter already has, in this place. Health that is 0 or missing says nothing: it came so for living members too.
+    /// </summary>
+    void NoteTeamMembers(IEnumerable<(long CharId, TeamMemberFastSyncData Data)> members)
+    {
+        lock (_gate)
+        {
+            foreach (var (charId, data) in members)
+            {
+                if (charId == 0 || charId == _self >> 16 || data.SceneId == 0 || data.SceneId != _sceneId) continue;
+                var dead = data.State == (int)EActorState.ActorStateDead;
+                if (!dead && data.Hp <= 0) continue;
+                foreach (var pair in _fighters)
+                {
+                    if (pair.Key >> 16 != charId || !IsPlayer(pair.Key)) continue;
+                    if (pair.Value.Sight != Sight.In) pair.Value.FarDead = dead;
+                    break;
+                }
+            }
+        }
+    }
+
     void OnApplyJoin(ReadOnlySpan<byte> payload, ExtraPacketData _)
     {
         try

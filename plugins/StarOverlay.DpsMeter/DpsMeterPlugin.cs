@@ -8,7 +8,7 @@ public sealed class DpsMeterPlugin : IPlugin
 {
     private readonly MeterSession _session = new();
 
-    public PluginInfo Info { get; } = new("dps.meter", "미터기", "0.4.16");
+    public PluginInfo Info { get; } = new("dps.meter", "미터기", "0.4.17");
 
     public void Load(IPluginContext context)
     {
@@ -35,9 +35,7 @@ public sealed class DpsMeterPlugin : IPlugin
         context.Ui.AddEncounterLog("dps.meter.fights", _session.Records, _session.Folder, _session.DeleteRecord, _session.Heads, _session.Load);
     }
 
-    public void Unload()
-    {
-    }
+    public void Unload() => _session.Close();
 }
 
 public sealed partial class MeterSession
@@ -50,19 +48,23 @@ public sealed partial class MeterSession
     private readonly List<PlayerSnap> _players = [];
 
     private string _game = "";
-    private DateTime _stamp = DateTime.MinValue;
     private DateTime _started = DateTime.UtcNow;
-    private string _source = "";
     private int _liveGeneration;
     private int _sceneChanges;
-    private int _encounterEnds;
     private int _combatEpoch;
     private bool _holdClock = true;
     private bool _placeRecordable; // whether the place the damage was dealt in is recorded, and its name: what was true at the last look,
     private string _placeName = ""; // because the game has already published the next place when the meter notices the move
     private bool _keepMembers;
 
-    public void Open(string gameDirectory) => _game = gameDirectory;
+    public void Open(string gameDirectory)
+    {
+        _game = gameDirectory;
+        _opened = DateTime.UtcNow;
+    }
+
+    /// <summary>The plugin is switched off or the service stops: the fight that is going on is saved as it is, without a reason.</summary>
+    public void Close() => FinishDraft(EncounterEndKind.None);
 
     public void Reset()
     {
@@ -78,7 +80,7 @@ public sealed partial class MeterSession
         FinishDraft(kind);
         _baseline.Clear();
         foreach (var player in _players)
-            _baseline[player.Name] = player.Damage;
+            _baseline[Key(player)] = player.Damage;
         RememberSkills();
         _knownBuffs.Clear();
         LiveCombat.ArmCombat();
@@ -193,7 +195,7 @@ public sealed partial class MeterSession
                 player.Dead,
                 BarColor(player.ProfessionId),
                 imagines,
-                self ? SelfText : IsFury(player.Weapon) ? FuryText : IsFarSea(player.Weapon) ? FarSeaText : 0,
+                player.Dead ? MeterColors.Dead(MeterColors.Text(self, player.Weapon)) : MeterColors.Text(self, player.Weapon),
                 showClass ? IconColor(player) : 0,
                 player.Cuisine,
                 player.Syrup,
@@ -214,95 +216,42 @@ public sealed partial class MeterSession
 
     private bool WatchEncounter()
     {
-        var ends = LiveCombat.EncounterEnds;
-        if (ends != _encounterEnds)
-        {
-            _encounterEnds = ends;
-            if (ends == 0) return false;
-            LiveCombat.CancelScheduledEnd();
-            ZeroFight(LiveCombat.EndKind);
-            return true;
-        }
-
         if (!LiveCombat.TakeScheduledEnd()) return false;
         ZeroFight(LiveCombat.EndKind);
         return true;
     }
 
+    /// <summary>Who a row is: the character id. A name can come later than the first damage, and two people without one yet look the same.</summary>
+    private static string Key(PlayerSnap player) => player.CharId != 0 ? player.CharId.ToString(CultureInfo.InvariantCulture) : player.Name;
+
     private long ShownDamage(PlayerSnap player)
     {
-        var baseline = _baseline.TryGetValue(player.Name, out var stored) ? stored : 0;
+        var baseline = _baseline.TryGetValue(Key(player), out var stored) ? stored : 0;
         return Math.Max(0, player.Damage - baseline);
     }
 
     private void Poll()
     {
         var generation = LiveCombat.Generation;
-        if (generation > 0)
+        if (generation == 0 || generation == _liveGeneration) return;
+        var rows = LiveCombat.Rows.Select(FromLive).Where(player => !string.IsNullOrWhiteSpace(player.Name)).ToList();
+        _liveGeneration = generation;
+        if (_keepMembers && _players.Count > 0)
+            MergePlayers(rows);
+        else
         {
-            if (generation == _liveGeneration) return;
-            var rows = LiveCombat.Rows.Select(FromLive).Where(player => !string.IsNullOrWhiteSpace(player.Name)).ToList();
-            _liveGeneration = generation;
-            if (_keepMembers && _players.Count > 0)
-                MergePlayers(rows);
-            else
-            {
-                _players.Clear();
-                _players.AddRange(rows);
-            }
-
-            NoteSelf();
-            return;
+            _players.Clear();
+            _players.AddRange(rows);
         }
 
-        if (string.IsNullOrEmpty(_game)) return;
-        var meter = Path.Combine(_game, "bpsr", "state", "meter.json");
-        var self = Path.Combine(_game, "bpsr", "state", "self.json");
-        var path = File.Exists(meter) ? meter : self;
-        if (!File.Exists(path)) return;
-        DateTime stamp;
-        try
-        {
-            stamp = File.GetLastWriteTimeUtc(path);
-        }
-        catch (IOException)
-        {
-            return;
-        }
-
-        if (stamp == _stamp && path == _source) return;
-        string json;
-        try
-        {
-            json = File.ReadAllText(path);
-        }
-        catch (IOException)
-        {
-            return;
-        }
-
-        List<PlayerSnap> players;
-        try
-        {
-            players = ReadPlayers(json);
-        }
-        catch (JsonException)
-        {
-            return;
-        }
-
-        _stamp = stamp;
-        _source = path;
-        _players.Clear();
-        _players.AddRange(players.Where(player => !string.IsNullOrWhiteSpace(player.Name)));
-        NoteSelf();
+        if (_players.FirstOrDefault(player => player.Self) is { } self) _selfName = self.Name;
     }
 
     private void MergePlayers(List<PlayerSnap> incoming)
     {
         foreach (var player in incoming)
         {
-            var index = _players.FindIndex(existing => string.Equals(existing.Name, player.Name, StringComparison.Ordinal));
+            var index = _players.FindIndex(existing => Key(existing) == Key(player));
             if (index >= 0) _players[index] = player;
             else _players.Add(player);
         }
@@ -370,127 +319,6 @@ public sealed partial class MeterSession
         fighter.Syrup,
         fighter.CuisineEffect,
         fighter.SyrupEffect);
-
-    private static List<PlayerSnap> ReadPlayers(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
-        if (root.ValueKind == JsonValueKind.Array)
-            return root.EnumerateArray().Select(element => ReadPlayer(element)).ToList();
-        if (Try(root, "players", out var players) && players.ValueKind == JsonValueKind.Array)
-            return players.EnumerateArray().Select(element => ReadPlayer(element)).ToList();
-        if (Try(root, "name", out _))
-            return [ReadPlayer(root, forceSelf: true)];
-        return [];
-    }
-
-    private static PlayerSnap ReadPlayer(JsonElement element, bool forceSelf = false)
-    {
-        var damage = 0L;
-        if (Try(element, "totalDamage", out var total) && total.TryGetInt64(out var totalValue))
-            damage = totalValue;
-        else if (Try(element, "damage", out var single) && single.TryGetInt64(out var singleValue))
-            damage = singleValue;
-
-        var ability = 0L;
-        if (Try(element, "abilityScore", out var score) && score.TryGetInt64(out var scoreValue))
-            ability = scoreValue;
-        else if (Try(element, "fightPoint", out var fight) && fight.TryGetInt64(out var fightValue))
-            ability = fightValue;
-
-        var imagines = new List<ImagineSnap>();
-        if (Try(element, "imagines", out var list) && list.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in list.EnumerateArray())
-            {
-                if (item.ValueKind == JsonValueKind.String)
-                    imagines.Add(new ImagineSnap(item.GetString() ?? "", 0, ""));
-                else if (item.ValueKind == JsonValueKind.Object)
-                    imagines.Add(new ImagineSnap(Text(item, "name"), Number(item, "tier"), Text(item, "icon")));
-            }
-        }
-
-        var dead = Try(element, "dead", out var flag) && flag.ValueKind == JsonValueKind.True;
-        var self = forceSelf || (Try(element, "self", out var mine) && mine.ValueKind == JsonValueKind.True);
-        long charId = 0;
-        if (Try(element, "charId", out var id) && id.TryGetInt64(out var idValue)) charId = idValue;
-        var cuisine = Try(element, "cuisine", out var food) && food.ValueKind == JsonValueKind.True;
-        var syrup = Try(element, "syrup", out var potion) && potion.ValueKind == JsonValueKind.True;
-        return new PlayerSnap(
-            Text(element, "name").Trim(),
-            Number(element, "professionId"),
-            Text(element, "profession").Trim(),
-            ability,
-            Number(element, "seasonStrength"),
-            damage,
-            dead,
-            imagines,
-            self,
-            Text(element, "weapon").Trim(),
-            ReadSkills(element),
-            ReadBuffs(element),
-            charId,
-            cuisine,
-            syrup);
-    }
-
-    private static bool Try(JsonElement element, string name, out JsonElement value)
-    {
-        if (element.TryGetProperty(name, out value)) return true;
-        var pascal = char.ToUpperInvariant(name[0]) + name[1..];
-        return element.TryGetProperty(pascal, out value);
-    }
-
-    private static string Text(JsonElement element, string name) =>
-        Try(element, name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
-
-    private static int Number(JsonElement element, string name) =>
-        Try(element, name, out var value) && value.TryGetInt32(out var number) ? number : 0;
-
-    private static double Decimal(JsonElement element, string name) =>
-        Try(element, name, out var value) && value.TryGetDouble(out var number) ? number : 0;
-
-    private static List<SkillSnap> ReadSkills(JsonElement element)
-    {
-        var skills = new List<SkillSnap>();
-        if (!Try(element, "skills", out var list) || list.ValueKind != JsonValueKind.Array) return skills;
-        foreach (var item in list.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.Object) continue;
-            var name = Text(item, "name").Trim();
-            var id = Number(item, "id");
-            if (name.Length == 0 && id == 0) continue;
-            long damage = 0;
-            if (Try(item, "damage", out var value) && value.TryGetInt64(out var number)) damage = number;
-            skills.Add(new SkillSnap(name, damage, Number(item, "hits"), Number(item, "crits"), id, Number(item, "luckies")));
-        }
-
-        return skills;
-    }
-
-    private static List<BuffSnap> ReadBuffs(JsonElement element)
-    {
-        var buffs = new List<BuffSnap>();
-        if (!Try(element, "buffs", out var list) || list.ValueKind != JsonValueKind.Array) return buffs;
-        foreach (var item in list.EnumerateArray())
-        {
-            if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } name)
-                buffs.Add(new BuffSnap(0, name.Trim()));
-            else if (item.ValueKind == JsonValueKind.Object)
-            {
-                var named = Text(item, "name").Trim();
-                var id = Number(item, "id");
-                if (named.Length > 0 || id != 0)
-                    buffs.Add(new BuffSnap(id, named, Decimal(item, "duration"), Decimal(item, "cooldown"), Number(item, "stacks"), Text(item, "description")));
-            }
-        }
-
-        return buffs;
-    }
-
-    private static bool IsFury(string weapon) => MeterColors.IsFury(weapon);
-
-    private static bool IsFarSea(string weapon) => MeterColors.IsFarSea(weapon);
 
     private sealed record ImagineSnap(string Name, int Tier, string Icon);
 

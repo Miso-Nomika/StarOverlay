@@ -18,7 +18,7 @@ public static class PacketDebug
 
     public static bool Active { get { lock (Gate) return _holders > 0; } }
 
-    /// <summary>Raised when <see cref="Active"/> changes: the development logs (packet-diag, tornado-diag, target-diag, sticker-diag) are written only while the packet viewer is on.</summary>
+    /// <summary>Raised when <see cref="Active"/> changes: the development logs (the *-diag.txt files) are written only while the packet viewer is on.</summary>
     public static event Action? Changed;
 
     /// <summary>The packet viewer plugin counts itself in; nothing is recorded while no instance is loaded.</summary>

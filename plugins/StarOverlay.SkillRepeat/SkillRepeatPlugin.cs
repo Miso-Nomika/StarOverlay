@@ -25,7 +25,7 @@ public sealed class SkillRepeatPlugin : IPlugin
     private volatile bool _stopped;
     private Action? _specChanged;
 
-    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.16");
+    public PluginInfo Info { get; } = new("skill.repeat", "연속 입력", "0.4.17");
 
     public void Load(IPluginContext context)
     {

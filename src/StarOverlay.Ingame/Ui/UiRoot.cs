@@ -462,6 +462,7 @@ internal sealed class UiRoot
         _last = windows;
         // the tracker shows the buffs: the game's own bar goes away while it runs, unless its setting "기존 버프 UI 숨김" (hide-game-buffs, on by default) is off
         GameBuffBar.Hide(windows.Exists(w => w.Id == "buff.tracker" && w.Settings.Find(s => s.Key == "hide-game-buffs")?.Value != "false"));
+        ClientNotices.Use(windows.Exists(w => w.Id == "chat")); // the notices the game makes itself are taken only while our chat is in use
         var ids = new HashSet<string>();
         foreach (var dto in windows)
         {

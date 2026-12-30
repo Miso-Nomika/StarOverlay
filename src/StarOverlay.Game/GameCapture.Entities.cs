@@ -17,7 +17,7 @@ namespace StarOverlay.Game;
 
 public sealed partial class GameCapture
 {
-    void OnAppear(ReadOnlySpan<byte> payload, ExtraPacketData _)
+    internal void OnAppear(ReadOnlySpan<byte> payload, ExtraPacketData _)
     {
         try
         {
@@ -35,14 +35,22 @@ public sealed partial class GameCapture
                     foreach (var entity in message.Appear)
                     {
                         if (entity.Uuid == 0) continue;
-                        TraceCollectAppear(entity); // development builds: the collectables the server sends (scene-diag.txt)
                         if (IsPlayer(entity.Uuid))
                         {
                             if (!TrackPlayer(entity.Uuid)) continue;
                             var fighter = Take(entity.Uuid);
+                            fighter.Sight = Sight.In;
+                            fighter.FarDead = null;
+                            fighter.State = -1; // what happened out of sight is not known: the attributes that come with the player tell it
                             if (entity.Attrs?.Attrs != null) ReadAttrs(fighter, entity.Attrs.Attrs, entity.Uuid);
-                            if (entity.BuffInfos != null) ReadBuffList(fighter, entity.BuffInfos.BuffInfos);
-                            if (entity.BuffEffect != null) ReadBuffs(fighter, entity.BuffEffect);
+                            if (entity.BuffInfos != null)
+                            {
+                                ReadBuffList(fighter, entity.BuffInfos.BuffInfos);
+                                ReadSpecBuffs(entity.Uuid, fighter, entity.BuffInfos.BuffInfos);
+                            }
+
+                            if (entity.BuffEffect != null) ReadBuffs(entity.Uuid, fighter, entity.BuffEffect);
+                            TraceView(entity.Uuid, inView: true);
                         }
                         else if (IsMonster(entity.Uuid))
                             ReadMonster(entity.Uuid, entity.Attrs?.Attrs);
@@ -53,15 +61,21 @@ public sealed partial class GameCapture
                 {
                     foreach (var gone in message.Disappear)
                     {
-                        TraceCollectGone(gone);
-                        if (gone.Type == EDisappearType.EdisappearDead && IsMonster(gone.Uuid))
-                            NoteMonsterDead(gone.Uuid, fromHit: false);
+                        if (IsPlayer(gone.Uuid) && _fighters.TryGetValue(gone.Uuid, out var left))
+                        {
+                            left.Sight = Sight.Out;
+                            TraceLife(gone.Uuid, left, "gone", (long)gone.Type, left.Dead);
+                        }
+
+                        if (IsPlayer(gone.Uuid)) TraceView(gone.Uuid, inView: false);
+                        if (!IsMonster(gone.Uuid)) continue;
+                        if (gone.Type == EDisappearType.EdisappearDead) NoteMonsterDead(gone.Uuid, fromHit: false);
+                        else NoteMonsterGone(gone.Uuid, gone.Type);
                     }
                 }
 
                 _seen = true;
                 _appear++;
-                RefreshImagineSpecs();
             }
         }
         catch (Exception ex)
@@ -71,7 +85,7 @@ public sealed partial class GameCapture
         }
     }
 
-    void OnDelta(ReadOnlySpan<byte> payload, ExtraPacketData _)
+    internal void OnDelta(ReadOnlySpan<byte> payload, ExtraPacketData _)
     {
         try
         {
@@ -82,7 +96,6 @@ public sealed partial class GameCapture
                 foreach (var delta in message.DeltaInfos) ReadDelta(delta);
                 _seen = true;
                 _delta++;
-                RefreshImagineSpecs();
             }
         }
         catch (Exception ex)
@@ -101,12 +114,13 @@ public sealed partial class GameCapture
             if (mine == null) return;
             lock (_gate)
             {
+                var known = _self;
                 if (mine.Uuid != 0) _self = mine.Uuid;
                 AdmitSelf(mine.Uuid);
+                if (_self != known) DecideSelf();
                 if (mine.BaseDelta != null) ReadDelta(mine.BaseDelta);
                 _seen = true;
                 _delta++;
-                RefreshImagineSpecs();
             }
         }
         catch (Exception ex)
@@ -121,8 +135,9 @@ public sealed partial class GameCapture
         if (delta.Uuid != 0 && IsPlayer(delta.Uuid) && TrackPlayer(delta.Uuid))
         {
             var fighter = Take(delta.Uuid);
+            if (fighter.Sight == Sight.Unknown) fighter.Sight = Sight.In; // the capture began while the player was there; once gone, only an appearance brings the player back
             if (delta.Attrs?.Attrs != null) ReadAttrs(fighter, delta.Attrs.Attrs, delta.Uuid);
-            if (delta.BuffEffect != null) ReadBuffs(fighter, delta.BuffEffect);
+            if (delta.BuffEffect != null) ReadBuffs(delta.Uuid, fighter, delta.BuffEffect);
         }
         else if (delta.Uuid != 0 && IsMonster(delta.Uuid) && delta.Attrs?.Attrs != null)
             ReadMonster(delta.Uuid, delta.Attrs.Attrs);
@@ -136,12 +151,9 @@ public sealed partial class GameCapture
     {
         if (hit.OwnerId == 0) return;
         var attacker = hit.TopSummonerId != 0 ? hit.TopSummonerId : hit.AttackerUuid;
-#if DEV_TOOLS
-        DiagTornado(hit, target, attacker);
-#endif
         if (attacker == 0 || !IsPlayer(attacker) || !TrackPlayer(attacker)) return;
         var fighter = Take(attacker);
-        NoteProfession(fighter, hit.OwnerId);
+        NoteProfession(attacker, fighter, hit.OwnerId);
         if (hit.IsMiss || hit.Type == EDamageType.Heal) return;
         var amount = hit.Value != 0 ? hit.Value : hit.LuckyValue;
         if (amount < 0) amount = hit.HpLessenValue > 0 ? hit.HpLessenValue : 0;
@@ -161,7 +173,14 @@ public sealed partial class GameCapture
         if ((hit.TypeFlag & 4) == 4) skill.Luckies++;
         if (hit.IsDead && target != 0)
         {
-            if (IsPlayer(target)) Take(target).Dead = true;
+            if (IsPlayer(target))
+            {
+                var victim = Take(target);
+                var was = victim.Dead;
+                victim.Dead = true;
+                victim.FarDead = null;
+                TraceLife(target, victim, "IsDead", hit.OwnerId, was);
+            }
             else if (IsMonster(target)) NoteMonsterDead(target, fromHit: true);
         }
     }
@@ -180,6 +199,18 @@ public sealed partial class GameCapture
                 continue;
             }
 
+            if ((EAttrType)attr.Id == EAttrType.AttrHp)
+            {
+                NotePlayerHp(uuid, fighter, ReadHp(attr));
+                continue;
+            }
+
+            if ((EAttrType)attr.Id == EAttrType.AttrState)
+            {
+                NotePlayerState(uuid, fighter, attr.RawData == null || attr.RawData.Length == 0 ? 0 : new CodedInputStream(attr.RawData.ToByteArray()).ReadInt32());
+                continue;
+            }
+
             if (attr.Id == 0 || attr.RawData == null || attr.RawData.Length == 0) continue;
             var reader = new CodedInputStream(attr.RawData.ToByteArray());
             switch ((EAttrType)attr.Id)
@@ -189,7 +220,7 @@ public sealed partial class GameCapture
                     if (name.Length > 0) fighter.Name = name;
                     break;
                 case EAttrType.AttrProfessionId:
-                    fighter.ProfessionId = reader.ReadInt32();
+                    SetProfession(uuid, fighter, reader.ReadInt32());
                     break;
                 case EAttrType.AttrFightPoint:
                     fighter.FightPoint = SpecBook.AcceptFightPoint(reader.ReadInt32(), fighter.FightPoint); // 10만 or more (some dungeons) is ignored
@@ -197,12 +228,8 @@ public sealed partial class GameCapture
                 case EAttrType.AttrSeasonStrength:
                     fighter.Season = reader.ReadInt32();
                     break;
-                case EAttrType.AttrHp:
-                    var hp = reader.ReadInt64();
-                    fighter.Dead = hp <= 0;
-                    break;
                 case EAttrType.AttrEquipData:
-                    ReadEquip(reader, fighter);
+                    ReadEquip(reader, uuid, fighter);
                     break;
                 case EAttrType.AttrSkillLevelIdList:
                     ReadSkillLevels(reader, fighter);
@@ -215,8 +242,29 @@ public sealed partial class GameCapture
                     break;
             }
         }
+    }
 
-        TryGearSpec(fighter);
+    /// <summary>
+    /// Whether a player is dead is told by the state the server gives (the game's own party list goes by it too, before the health): dead from the dead state until another state. Health above 0
+    /// in between (a late heal, another maximum) is no revival. The health and the killing hit tell it as well, for a death whose state has not come.
+    /// </summary>
+    void NotePlayerState(long uuid, Fighter fighter, int state)
+    {
+        var was = fighter.Dead;
+        if (state == (int)EActorState.ActorStateDead) fighter.Dead = true;
+        else if (fighter.State == (int)EActorState.ActorStateDead) fighter.Dead = false;
+        fighter.State = state;
+        fighter.FarDead = null;
+        TraceLife(uuid, fighter, "state", state, was);
+    }
+
+    void NotePlayerHp(long uuid, Fighter fighter, long hp)
+    {
+        var was = fighter.Dead;
+        if (hp <= 0) fighter.Dead = true;
+        else if (fighter.State != (int)EActorState.ActorStateDead) fighter.Dead = false;
+        fighter.FarDead = null;
+        TraceLife(uuid, fighter, "health", hp, was);
     }
 
     void NoteHit(long attacker)
@@ -244,11 +292,22 @@ public sealed partial class GameCapture
         _fighting.Remove(uuid);
     }
 
+    /// <summary>The health in an attribute: the game sends the value 0 as an attribute without data (seen with AttrState, whose 0 always comes empty).</summary>
+    static long ReadHp(Attr attr) =>
+        attr.RawData == null || attr.RawData.Length == 0 ? 0 : new CodedInputStream(attr.RawData.ToByteArray()).ReadInt64();
+
     void ReadMonster(long uuid, IEnumerable<Attr>? attrs)
     {
         if (attrs == null) return;
+        if (_monsters.TryGetValue(uuid, out var known)) known.Gone = false;
         foreach (var attr in attrs)
         {
+            if ((EAttrType)attr.Id == EAttrType.AttrHp)
+            {
+                NoteMonsterHp(uuid, ReadHp(attr));
+                continue;
+            }
+
             if (attr.RawData == null || attr.RawData.Length == 0) continue;
             var reader = new CodedInputStream(attr.RawData.ToByteArray());
             switch ((EAttrType)attr.Id)
@@ -262,13 +321,6 @@ public sealed partial class GameCapture
                 case EAttrType.AttrMaxHp:
                     NoteMonsterMaxHp(uuid, reader.ReadInt64());
                     break;
-                case EAttrType.AttrCombatState:
-                case EAttrType.AttrInBattleShow:
-                    NoteBossFlag(uuid, (EAttrType)attr.Id, reader.ReadInt32());
-                    break;
-                case EAttrType.AttrHp:
-                    NoteMonsterHp(uuid, reader.ReadInt64());
-                    break;
             }
         }
     }
@@ -281,6 +333,7 @@ public sealed partial class GameCapture
         monster.Id = id;
         if (first && _bosses.Contains(id))
         {
+            TraceBoss("appeared", uuid, monster);
             foreach (var pair in _monsters)
             {
                 var other = pair.Value;
@@ -291,7 +344,7 @@ public sealed partial class GameCapture
             }
         }
 
-        if (monster.Dead) FinishBoss(monster);
+        if (monster.Dead) EndWhenBossesAreDown();
     }
 
     void NoteMonsterState(long uuid, int state)
@@ -299,9 +352,7 @@ public sealed partial class GameCapture
         var monster = TakeMonster(uuid);
         if (state == (int)EActorState.ActorStateDead)
         {
-            if (!monster.SeenAlive) return;
-            monster.Dead = true;
-            FinishBoss(monster);
+            NoteMonsterDead(uuid, fromHit: false);
             return;
         }
 
@@ -313,22 +364,14 @@ public sealed partial class GameCapture
         }
 
         monster.SeenAlive = true;
-        if (monster.Dead)
-        {
-            monster.Dead = false;
-            monster.Closed = false;
-        }
+        if (monster.Hp != 0) Revive(monster); // with no health left it is only the way it dies: health brings it back, not a state
     }
 
-    // What the game says about a boss being in a fight (the boss bar at the top of the screen): only written down for now, to see
-    // in a real wipe which of these changes when the bar goes away
-    void NoteBossFlag(long uuid, EAttrType kind, int value)
+    static void Revive(Monster monster)
     {
-        var monster = TakeMonster(uuid);
-        if (monster.Id <= 0 || !_bosses.Contains(monster.Id)) return;
-        ref var field = ref (kind == EAttrType.AttrCombatState ? ref monster.CombatState : ref monster.BattleShow);
-        if (field == value) return;
-        field = value;
+        if (!monster.Dead) return;
+        monster.Dead = false;
+        monster.Closed = false;
     }
 
     void NoteMonsterMaxHp(long uuid, long maxHp)
@@ -356,49 +399,53 @@ public sealed partial class GameCapture
         }
     }
 
-    DateTime _lastWipeClose;
-
-    /// <summary>How long after a dungeon end, a boss kill or a boss reset (a wipe) the meter is cleared (the players can still read the result).</summary>
-    internal static readonly TimeSpan EncounterEndDelay = TimeSpan.FromSeconds(3);
-
-    /// <summary>Ends the fight now (zero delay) or after <paramref name="delay"/>.</summary>
-    internal static void EndEncounter(TimeSpan delay, EncounterEndKind kind = EncounterEndKind.None)
-    {
-        if (delay <= TimeSpan.Zero) LiveCombat.NoteEncounterEnd(kind);
-        else LiveCombat.ScheduleEncounterEnd(delay, kind);
-    }
+    /// <summary>How long after its signal a fight ends and the meter is cleared (the players can still read the result).</summary>
+    internal static readonly TimeSpan EncounterEndDelay = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// The boss was reset (the party wiped): close the fight so the meter starts from zero, three seconds later (once per wipe, only when there was a fight).
-    /// A wipe in a section of ordinary monsters does not count: the party revives there and goes on fighting.
+    /// The one way a fight ends by itself: <see cref="EncounterEndDelay"/> from now, for this reason. Signals that come while an end is waiting change neither the reason nor the time.
+    /// What the bosses did so far belongs to this fight: their deaths and wounds end nothing a second time.
+    /// </summary>
+    void EndFight(EncounterEndKind kind)
+    {
+        TraceFight("end " + kind + (LiveCombat.EndPending ? " (another one is waiting: ignored)" : ""));
+        foreach (var monster in _monsters.Values)
+        {
+            monster.Closed = monster.Dead;
+            monster.Lowest = 1;
+        }
+
+        LiveCombat.ScheduleEncounterEnd(EncounterEndDelay, kind);
+    }
+
+    /// <summary>The place has fights that end, and someone dealt damage in it.</summary>
+    bool Fought => LiveCombat.Encounters && _fighters.Values.Any(fighter => fighter.Damage > 0);
+
+    /// <summary>
+    /// The boss was reset (the party wiped). A wipe in a section of ordinary monsters does not count: the party revives there and goes on fighting.
     /// </summary>
     void CloseFightByWipe(string why)
     {
-        if ((DateTime.UtcNow - _lastWipeClose).TotalSeconds < 5) return;
-        if (!LiveCombat.Encounters || !_fighters.Values.Any(fighter => fighter.Damage > 0)) return;
-        _lastWipeClose = DateTime.UtcNow;
-        EndEncounter(EncounterEndDelay, EncounterEndKind.Wipe);
+        if (!Fought) return;
+        TraceFight("wipe: " + why);
+        EndFight(EncounterEndKind.Wipe);
     }
 
     void NoteMonsterHp(long uuid, long hp)
     {
         var monster = TakeMonster(uuid);
-        if (hp > 0) NoteBossHealth(monster, hp);
+        var before = monster.Hp;
+        monster.Hp = hp;
         if (hp > 0)
         {
+            NoteBossHealth(monster, hp);
             monster.SeenAlive = true;
-            if (monster.Dead)
-            {
-                monster.Dead = false;
-                monster.Closed = false;
-            }
-
+            Revive(monster);
             return;
         }
 
-        if (!monster.SeenAlive) return;
-        monster.Dead = true;
-        FinishBoss(monster);
+        if (before != 0) TraceBoss("health 0", uuid, monster, before);
+        if (before > 0) NoteMonsterDead(uuid, fromHit: false); // one that never had health is not born yet
     }
 
     void NoteMonsterDead(long uuid, bool fromHit)
@@ -406,30 +453,44 @@ public sealed partial class GameCapture
         var monster = TakeMonster(uuid);
         if (fromHit) monster.SeenAlive = true;
         if (!monster.SeenAlive) return;
+        if (!monster.Dead) TraceBoss("dead", uuid, monster);
         monster.Dead = true;
-        FinishBoss(monster);
-    }
-
-    void FinishBoss(Monster monster)
-    {
-        if (monster.Closed || !monster.Dead || !monster.SeenAlive || monster.Id <= 0) return;
-        if (!_bosses.Contains(monster.Id)) return;
-        if (!LiveCombat.Encounters) return;
-        if (!_fighters.Values.Any(fighter => fighter.Damage > 0)) return;
-        if (AnotherBossFights(monster)) return; // another boss is still alive: the fight goes on until the last one is dead
-        monster.Closed = true;
-        LiveCombat.ScheduleEncounterEnd(TimeSpan.FromSeconds(3), EncounterEndKind.BossKill);
+        EndWhenBossesAreDown();
     }
 
     /// <summary>
-    /// Whether another boss of the place has been seen alive and is not dead yet (the guild hunt has two). Killing one of them does not end the fight, so the record is not closed (and the meter not started anew) until the last one dies.
-    /// A boss that was never seen alive does not count, and a place with one boss ends at its kill as before.
+    /// A boss went away alive. It is not fought any more, except where it may only be out of sight: a guild hunt has two bosses far apart. In a raid the bosses share one arena,
+    /// so there it is gone whatever the server calls it.
     /// </summary>
-    bool AnotherBossFights(Monster dead)
+    void NoteMonsterGone(long uuid, EDisappearType type)
     {
-        foreach (var other in _monsters.Values)
-            if (!ReferenceEquals(other, dead) && other.Id > 0 && other.SeenAlive && !other.Dead && _bosses.Contains(other.Id)) return true;
-        return false;
+        if (!_monsters.TryGetValue(uuid, out var monster)) return;
+        TraceBoss("gone " + type, uuid, monster);
+        if (monster.Dead || !_bosses.Contains(monster.Id)) return;
+        if (type == EDisappearType.EdisappearNormal && !_raidScenes.Contains(_sceneId)) return;
+        monster.Gone = true;
+        if (_fighters.Values.All(fighter => fighter.Dead)) // as told in sight: what the party packets say of someone far away can be a minute old
+        {
+            // nobody is left standing: this is a wipe, and a boss that died before it is no kill (the wipe itself is told by the boss's reset, as always)
+            foreach (var other in _monsters.Values) other.Closed = other.Dead;
+            return;
+        }
+
+        EndWhenBossesAreDown();
+    }
+
+    /// <summary>The fight is won when a boss has died and no other one is left: neither alive in the place nor waiting out of sight.</summary>
+    void EndWhenBossesAreDown()
+    {
+        var bosses = _monsters.Values.Where(monster => monster.SeenAlive && _bosses.Contains(monster.Id)).ToList();
+        if (!bosses.Any(boss => boss.Dead && !boss.Closed) || !Fought) return;
+        if (bosses.Any(boss => !boss.Dead && !boss.Gone))
+        {
+            TraceBossesLeft();
+            return;
+        }
+
+        EndFight(EncounterEndKind.BossKill);
     }
 
     Monster TakeMonster(long uuid)

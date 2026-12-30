@@ -40,8 +40,7 @@ public static class SpecBook
                 }
 
                 var sameProfession = PartyJobs.ProfessionOf(current.Spec) == PartyJobs.ProfessionOf(spec);
-                var strongerOther = !sameProfession && fightPoint > current.FightPoint;
-                if (current.Check && !check && !strongerOther)
+                if (current.Check && !check)
                 {
                     var kept = current;
                     if (sameProfession && fightPoint > current.FightPoint)
@@ -62,16 +61,6 @@ public static class SpecBook
 
             _specs[charId] = new Entry(spec, check, fightPoint, farSea ?? false, season);
             return true;
-        }
-    }
-
-    public static bool Forget(long charId)
-    {
-        if (charId == 0) return false;
-        lock (Gate)
-        {
-            if (!_specs.TryGetValue(charId, out var current) || current.Check) return false;
-            return _specs.Remove(charId);
         }
     }
 

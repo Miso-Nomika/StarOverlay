@@ -43,6 +43,7 @@ internal sealed partial class SettingsView
     readonly GameObject _header;
     readonly TextMeshProUGUI _title;
     readonly GameObject _body;
+    readonly GameObject _grips; // lies like the body, but nothing in it is cut or drawn anew: the areas the scroll bars are dragged with
     readonly GameObject _handle;
     readonly List<GameObject> _buttons = new();
     WindowDto _dto;
@@ -62,7 +63,7 @@ internal sealed partial class SettingsView
     double _sScroll;
     double _bScroll;
     double _scroll; // the settings list is scrolled by pixels: a row at the edge is cut by the body mask instead of waiting until it fits
-    const double WheelPixels = 60;
+    const double SettingsStep = 20; // the wheel moves three of these
     double _settingsMax;   // how far the settings list can be scrolled, as of the last time it was drawn
     Transform _settingsContent; // where the rows of the settings list are (the open choice list is drawn there too)
 
@@ -76,20 +77,22 @@ internal sealed partial class SettingsView
         _panel = UiKit.Node("Panel", _window.transform);
         UiKit.Stretch(_panel);
         UiKit.Stretch(UiKit.Box("Background", _panel.transform, Panel, raycast: true).gameObject);
-        UiKit.Scroll(_panel, steps =>
+        _regionScroll["settings"] = pixels =>
         {
             if (_dto == null || _tab != "settings") return;
-            var next = Math.Clamp(_scroll + steps * WheelPixels, 0, _settingsMax);
+            var next = Math.Clamp(_scroll + pixels, 0, _settingsMax);
             if (next == _scroll) return;
             _scroll = next;
             if (!FastScroll("settings", next)) Redraw();
-        });
+        };
+        UiKit.ScrollerPixels(_panel, () => SettingsStep, _regionScroll["settings"]);
         _probe = UiKit.Text("Probe", _window.transform, 14, new Color(0f, 0f, 0f, 0f), TextAlignmentOptions.TopLeft);
         _probe.enableWordWrapping = true;
         _probe.overflowMode = TextOverflowModes.Overflow;
         UiKit.Place(_probe.gameObject, 0, 0, 10, 10);
         _body = UiKit.Node("Body", _panel.transform);
         _body.AddComponent<RectMask2D>();
+        _grips = UiKit.Node("Grips", _panel.transform);
         _header = UiKit.Node("Header", _window.transform);
         var bar = UiKit.Box("Bar", _header.transform, Bar, raycast: true);
         UiKit.Stretch(bar.gameObject);
@@ -228,6 +231,7 @@ internal sealed partial class SettingsView
         UiKit.Place(_window, x, y, w, h);
         UiKit.Place(_header, 0, 0, w, Header);
         UiKit.Place(_body, Pad, Header + 4, Math.Max(10, w - Pad * 2), Math.Max(10, h - Header - 10));
+        UiKit.Place(_grips, Pad, Header + 4, Math.Max(10, w - Pad * 2), Math.Max(10, h - Header - 10));
         UiKit.Place(_handle, w - 16, h - 16, 16, 16);
         if (_buttons.Count > 0) PlaceHeaderButtons(w);
     }
@@ -349,6 +353,7 @@ internal sealed partial class SettingsView
         }
 
         _regionsUsed.Clear();
+        _barsUsed.Clear();
         var (_, _, width, height) = LayoutMath.ToReferencePixels(layout);
         var bw = Math.Max(10, width - Pad * 2);
         var bh = Math.Max(10, height - Header - 10);
@@ -357,6 +362,8 @@ internal sealed partial class SettingsView
         else BuildRecords(bw, bh);
         foreach (var pair in _regions)
             if (pair.Value != null && pair.Value.activeSelf && !_regionsUsed.Contains(pair.Key)) pair.Value.SetActive(false); // not used by this drawing (another tab)
+        foreach (var pair in _barGrips)
+            if (!_barsUsed.Contains(pair.Key)) pair.Value.Hide();
     }
 
     double _listW, _listH; // size of the settings list when it was last drawn
@@ -471,7 +478,7 @@ internal sealed partial class SettingsView
         }
 
         DrawComboList();
-        window.Sync = ScrollBar(_body.transform, bw, 0, bh, (int)Math.Ceiling(total), (int)bh, (int)_scroll);
+        window.Sync = ScrollBar("settings", _body.transform, bw, 0, bh, total, SettingsStep, () => _scroll);
         if (dto.Settings.Count == 0)
             Text(_body.transform, "이 플러그인에는 설정이 없습니다.", 0, 0, bw, 24, 15, new Color(0.62f, 0.68f, 0.76f, 1f));
     }
@@ -757,7 +764,7 @@ internal sealed partial class SettingsView
         }
 
         if (_record != null)
-            Text(_body.transform, $"{Esc(_record.Name)}  <color=#9ea9bb>{_record.Started}{(_record.EndReason.Length > 0 ? " · </color><color=" + ReasonColor(_record.EndReason) + ">" + _record.EndReason + "</color><color=#9ea9bb>" : "")} · {TimeSpan.FromSeconds(_record.Seconds):mm\\:ss}  ·  총 피해 {UnitFormat.Short(_record.TotalDamage)}</color>", 200, 0, Math.Max(40, w - 200 - infoRight - 8), 22, 13, Color.white);
+            Text(_body.transform, $"{Esc(_record.Name)}  <color=#9ea9bb>{_record.Started}{(_record.EndReason.Length > 0 ? " · </color><color=" + ReasonColor(_record.EndReason) + ">" + _record.EndReason + "</color><color=#9ea9bb>" : "")}{(_record.Elapsed.Length > 0 ? " · " + _record.Elapsed : "")}  ·  총 피해 {UnitFormat.Short(_record.TotalDamage)}</color>", 200, 0, Math.Max(40, w - 200 - infoRight - 8), 22, 13, Color.white);
 
         var recordsView = visibleRecords * listRowH;
         var recordsContent = _heads.Count * listRowH;
@@ -792,6 +799,7 @@ internal sealed partial class SettingsView
             Text(box.transform, head.Started + (head.Current ? "  <color=#8fe0a8>진행 중</color>" : ""), rw - 322, 0, 270, listRowH - 2, 13, muted, TextAlignmentOptions.MidlineRight);
             if (!head.Current)
             {
+                Text(box.transform, head.Elapsed, rw - 222, 0, 72, listRowH - 2, 13, muted, TextAlignmentOptions.MidlineRight); // in the free part left of the start time (about 80 wide, it ends at rw - 52)
                 var ticked = _checked.Contains(head.Id);
                 var tick = UiKit.Button("Tick_" + head.Id, box.transform, ticked ? "V" : "", ticked ? ButtonOn : new Color(0.16f, 0.19f, 0.25f, 1f), () =>
                 {
@@ -803,7 +811,7 @@ internal sealed partial class SettingsView
 
         }
 
-        var recordsBar = ScrollBar(recordRegion.transform, w, 0, recordsView, (int)recordsContent, (int)recordsView, (int)_rScroll);
+        var recordsBar = ScrollBar("records", recordRegion.transform, w, 0, recordsView, recordsContent, listRowH, () => _rScroll);
         TextMeshProUGUI recordsNote = null;
         if (maxRecordScroll > 0)
             recordsNote = Text(_body.transform, RangeNote(_rScroll, listRowH, recordsView, _heads.Count), w - 260, 22 + visibleRecords * listRowH, 252, 16, 11, muted, TextAlignmentOptions.MidlineRight);
@@ -888,7 +896,7 @@ internal sealed partial class SettingsView
             MealIcon(box.transform, "syrup", pc[6], rowH, player.Syrup, player.SyrupEffect, "시럽");
         }
 
-        var playersBar = ScrollBar(playerRegion.transform, w, 20, playersView, (int)playersContent, (int)playersView, (int)_pScroll);
+        var playersBar = ScrollBar("players", playerRegion.transform, w, 20, playersView, playersContent, rowH, () => _pScroll);
         playersWindow.Sync = position =>
         {
             playersBar?.Invoke(position);
@@ -923,7 +931,6 @@ internal sealed partial class SettingsView
         UiKit.Place(image.gameObject, column.X + column.W - size - 4, (rowH - 2 - size) / 2, size, size);
         var target = image.gameObject;
         UiKit.Hover(target, () => _root.ShowTip(target, "가장 먼저 공격"), () => _root.HideTip(target));
-        UiKit.ScrollerPixels(target, () => rowH, pixels => _regionScroll["players"]?.Invoke(pixels));
     }
 
     /// <summary>The two imagines worn in a record's fight as pictures, with name (tier) shown while the cursor rests on one, like in the meter.</summary>
@@ -946,7 +953,6 @@ internal sealed partial class SettingsView
             var tip = imagine.Name.Length == 0 ? null : imagine.Tier > 0 ? $"{imagine.Name} ({imagine.Tier})" : imagine.Name;
             var target = image.gameObject;
             if (tip != null) UiKit.Hover(target, () => _root.ShowTip(target, tip), () => _root.HideTip(target));
-            UiKit.ScrollerPixels(target, () => rowH, pixels => _regionScroll["players"]?.Invoke(pixels));
         }
     }
 
@@ -962,7 +968,6 @@ internal sealed partial class SettingsView
         var tip = effect.Length > 0 ? effect : fallback;
         var target = image.gameObject;
         UiKit.Hover(target, () => _root.ShowTip(target, tip), () => _root.HideTip(target));
-        UiKit.ScrollerPixels(target, () => rowH, pixels => _regionScroll["players"]?.Invoke(pixels)); // the icon must not swallow the wheel and the drag
     }
 
     void SwitchDetail(string tab)
@@ -1099,7 +1104,7 @@ internal sealed partial class SettingsView
                 Text(row.transform, cells[c], cols[c].X + 4, 0, cols[c].W - 8, rowH, 13, c == 0 ? muted : Color.white, c >= 2 ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft);
         }
 
-        var skillBar = ScrollBar(region.transform, w, 22, view, (int)content, (int)view, (int)_sScroll);
+        var skillBar = ScrollBar("skills", region.transform, w, 22, view, content, rowH, () => _sScroll);
         window.Sync = position =>
         {
             skillBar?.Invoke(position);
@@ -1147,8 +1152,6 @@ internal sealed partial class SettingsView
             {
                 var target = row.gameObject;
                 UiKit.Hover(target, () => _root.ShowTip(target, description), () => _root.HideTip(target)); // what the buff does, while the cursor rests on the row
-                // the hover handler would swallow the wheel and the drag, so the row scrolls the list itself
-                UiKit.ScrollerPixels(target, () => rowH, pixels => _regionScroll["buffs"]?.Invoke(pixels));
             }
 
             var cells = new[]
@@ -1165,7 +1168,7 @@ internal sealed partial class SettingsView
                 Text(row.transform, cells[c], cols[c].X + 4, 0, cols[c].W - 8, rowH, 13, c == 1 ? muted : Color.white, c >= 3 ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft);
         }
 
-        var buffBar = ScrollBar(region.transform, w, 22, view, (int)content, (int)view, (int)_bScroll);
+        var buffBar = ScrollBar("buffs", region.transform, w, 22, view, content, rowH, () => _bScroll);
         window.Sync = position =>
         {
             buffBar?.Invoke(position);
@@ -1183,20 +1186,37 @@ internal sealed partial class SettingsView
 
     /// <summary>
     /// The thin bar at the right edge of a list: its thumb is as long as the share of the rows that shows and sits where the list is scrolled to.
-    /// Nothing is drawn when every row fits. Call it after the rows are made, so the bar lies above them.
+    /// Nothing is drawn when every row fits. Call it after the rows are made, so the bar lies above them. The thumb can be dragged: the area for it is kept under the list's
+    /// <paramref name="key"/> over the drawings, and it moves the list the same way as the wheel (<see cref="_regionScroll"/>).
     /// </summary>
-    Action<double> ScrollBar(Transform parent, double right, double y, double height, int total, int visible, int scroll)
+    Action<double> ScrollBar(string key, Transform parent, double right, double y, double view, double total, double rowHeight, Func<double> position)
     {
-        if (total <= visible || height < 24) return null;
+        _barGrips.TryGetValue(key, out var grip);
+        var max = total - view;
+        if (max <= 0 || view < 24)
+        {
+            grip?.Hide();
+            return null;
+        }
+
         var track = UiKit.Box("ScrollTrack", parent, new Color(1f, 1f, 1f, 0.10f));
         var thumb = UiKit.Box("ScrollThumb", parent, new Color(1f, 1f, 1f, 0.5f));
-        var length = Math.Max(18, height * visible / total);
-        var max = total - visible;
-        var offset = (height - length) * Math.Clamp(scroll, 0, max) / max;
-        UiKit.Place(track.gameObject, right - ListBarWidth, y, ListBarWidth, height);
-        UiKit.Place(thumb.gameObject, right - ListBarWidth, y + offset, ListBarWidth, length);
-        return position => UiKit.Place(thumb.gameObject, right - ListBarWidth, y + (height - length) * Math.Clamp(position, 0, max) / max, ListBarWidth, length);
+        var length = Math.Max(18, view * view / total);
+        UiKit.Place(track.gameObject, right - ListBarWidth, y, ListBarWidth, view);
+        grip ??= _barGrips[key] = new ScrollGrip(_grips.transform, _body.transform, () => rowHeight, position, pixels => _regionScroll[key]?.Invoke(pixels));
+        _barsUsed.Add(key);
+        grip.Place(parent, right, y, view, length, max);
+        void Move(double at) => UiKit.Place(thumb.gameObject, right - ListBarWidth, y + ScrollBarMath.ThumbTop(at, max, view - length), ListBarWidth, length);
+        Move(position());
+        return at =>
+        {
+            Move(at);
+            grip.Follow();
+        };
     }
+
+    readonly Dictionary<string, ScrollGrip> _barGrips = new();
+    readonly HashSet<string> _barsUsed = new(); // the bars the drawing that runs now has
 
     /// <summary>
     /// A list scrolled by pixels draws only the rows in a window around the part in view (one viewport above and below) into a container; scrolling then only moves the container,
@@ -1234,7 +1254,7 @@ internal sealed partial class SettingsView
     }
 
     static string RangeNote(double scroll, double rowH, double view, int count) =>
-        $"{(int)Math.Floor(scroll / rowH) + 1}-{Math.Min(count, (int)Math.Ceiling((scroll + view) / rowH))} / {count}  (휠로 넘기기)";
+        $"{(int)Math.Floor(scroll / rowH) + 1}-{Math.Min(count, (int)Math.Ceiling((scroll + view) / rowH))} / {count}  (휠·드래그로 넘기기)";
 
     /// <summary>A box inside a region that clips its rows to its own rectangle (so a row scrolled past the header above it is cut there).</summary>
     static Transform ListBox(Transform parent, double x, double y, double w, double h)

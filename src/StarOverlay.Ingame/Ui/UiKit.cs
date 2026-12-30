@@ -370,15 +370,49 @@ internal static class UiKit
         var off = new EventTrigger.Entry { eventID = EventTriggerType.PointerExit };
         off.callback.AddListener((UnityAction<BaseEventData>)(_ => Guard(exit)));
         trigger.triggers.Add(off);
-        // an EventTrigger takes the wheel for itself even without a wheel entry: a list under the cursor would stop scrolling while a note is
-        // shown, so the wheel is handed on to the parent (the list's scroll region)
-        var wheel = new EventTrigger.Entry { eventID = EventTriggerType.Scroll };
-        wheel.callback.AddListener((UnityAction<BaseEventData>)(data => Guard(() =>
+        PassScroll(go);
+    }
+
+    /// <summary>
+    /// Hands the wheel and a drag over <paramref name="go"/> on to the list it lies in. An EventTrigger takes both for itself, even without an entry for them: without this a list would stop
+    /// scrolling where a note is shown or a click is waited for.
+    /// </summary>
+    public static void PassScroll(GameObject go)
+    {
+        On(go, EventTriggerType.Scroll, pointer =>
         {
             var parent = go.transform.parent;
-            if (parent != null) ExecuteEvents.ExecuteHierarchy(parent.gameObject, data, ExecuteEvents.scrollHandler);
-        })));
-        trigger.triggers.Add(wheel);
+            if (parent != null) ExecuteEvents.ExecuteHierarchy(parent.gameObject, pointer, ExecuteEvents.scrollHandler);
+        });
+        On(go, EventTriggerType.BeginDrag, pointer =>
+        {
+            // the drag belongs to the list from its first moment on: it goes on when this object is drawn anew, and the press does not end as a click
+            var parent = go.transform.parent;
+            var list = parent == null ? null : ExecuteEvents.GetEventHandler<IDragHandler>(parent.gameObject);
+            if (list == null) return;
+            pointer.pointerDrag = list;
+            ExecuteEvents.Execute(list, pointer, ExecuteEvents.beginDragHandler);
+        });
+    }
+
+    /// <summary>Calls <paramref name="action"/> at every event of this kind on <paramref name="go"/>.</summary>
+    public static void On(GameObject go, EventTriggerType type, Action<PointerEventData> action)
+    {
+        var trigger = go.GetComponent<EventTrigger>() ?? go.AddComponent<EventTrigger>();
+        var entry = new EventTrigger.Entry { eventID = type };
+        entry.callback.AddListener((UnityAction<BaseEventData>)(data =>
+        {
+            try
+            {
+                var pointer = data.TryCast<PointerEventData>();
+                if (pointer != null) action(pointer);
+            }
+            catch (Exception e)
+            {
+                Plugin.L.LogWarning(type + ": " + e.Message);
+            }
+        }));
+        trigger.triggers.Add(entry);
     }
 
     static void Guard(Action action)
@@ -393,85 +427,8 @@ internal static class UiKit
         }
     }
 
-    /// <summary>Calls <paramref name="steps"/> with +1 (wheel down) or -1 (wheel up) when the wheel turns over <paramref name="go"/> or a child.</summary>
-    public static void Scroll(GameObject go, Action<int> steps)
-    {
-        var trigger = go.GetComponent<EventTrigger>() ?? go.AddComponent<EventTrigger>();
-        var entry = new EventTrigger.Entry { eventID = EventTriggerType.Scroll };
-        entry.callback.AddListener((UnityAction<BaseEventData>)(data =>
-        {
-            try
-            {
-                var pointer = data.TryCast<PointerEventData>();
-                if (pointer == null || pointer.scrollDelta.y == 0) return;
-                steps(pointer.scrollDelta.y > 0 ? -1 : 1);
-            }
-            catch (Exception e)
-            {
-                Plugin.L.LogWarning("scroll: " + e.Message);
-            }
-        }));
-        trigger.triggers.Add(entry);
-    }
-
     const int WheelRows = 3;
 
-    /// <summary>
-    /// Scrolling for a list: the wheel moves three rows per turn, and dragging the list moves it like a touch screen
-    /// (drag down = earlier rows). <paramref name="rows"/> gets the change in rows (negative = up).
-    /// </summary>
-    public static void Scroller(GameObject go, double rowHeight, Action<int> rows) => Scroller(go, () => rowHeight, rows);
-
-    /// <summary>Same, for lists whose row height changes (the meter): the height is asked for at every move.</summary>
-    public static void Scroller(GameObject go, Func<double> rowHeight, Action<int> rows)
-    {
-        var trigger = go.GetComponent<EventTrigger>() ?? go.AddComponent<EventTrigger>();
-        var carry = 0.0;
-
-        var wheel = new EventTrigger.Entry { eventID = EventTriggerType.Scroll };
-        wheel.callback.AddListener((UnityAction<BaseEventData>)(data =>
-        {
-            try
-            {
-                var pointer = data.TryCast<PointerEventData>();
-                if (pointer == null || pointer.scrollDelta.y == 0) return;
-                rows(pointer.scrollDelta.y > 0 ? -WheelRows : WheelRows);
-            }
-            catch (Exception e)
-            {
-                Plugin.L.LogWarning("wheel: " + e.Message);
-            }
-        }));
-        trigger.triggers.Add(wheel);
-
-        var begin = new EventTrigger.Entry { eventID = EventTriggerType.BeginDrag };
-        begin.callback.AddListener((UnityAction<BaseEventData>)(_ => carry = 0));
-        trigger.triggers.Add(begin);
-
-        var drag = new EventTrigger.Entry { eventID = EventTriggerType.Drag };
-        drag.callback.AddListener((UnityAction<BaseEventData>)(data =>
-        {
-            try
-            {
-                var pointer = data.TryCast<PointerEventData>();
-                if (pointer == null) return;
-                var (_, dy) = StarOverlay.Ingame.Protocol.LayoutMath.FromPointerDelta(pointer.delta.x, pointer.delta.y, UiRoot.Scale);
-                var height = Math.Max(8, rowHeight());
-                // a quick flick travels further: the faster the pointer moves, the more rows each pixel is worth (up to 6x)
-                var boost = Math.Clamp(1 + Math.Abs(dy) / (height * 2), 1, 6);
-                carry += dy * boost;
-                var whole = (int)(carry / height);
-                if (whole == 0) return;
-                carry -= whole * height;
-                rows(-whole);
-            }
-            catch (Exception e)
-            {
-                Plugin.L.LogWarning("list drag: " + e.Message);
-            }
-        }));
-        trigger.triggers.Add(drag);
-    }
     /// <summary>A box that clips what is drawn in it to its own rectangle (a list scrolled by pixels draws its rows in one: the row at the edge is cut instead of left out).</summary>
     public static GameObject Viewport(string name, Transform parent)
     {
@@ -481,48 +438,30 @@ internal static class UiKit
     }
 
     /// <summary>
-    /// As <see cref="Scroller(GameObject, Func{double}, Action{int})"/> but smooth: <paramref name="pixels"/> gets the change in pixels (positive = further down the list).
-    /// The wheel moves three rows of <paramref name="rowHeight"/> per turn; a drag moves the list with the pointer (a quick flick travels further).
+    /// Scrolling for a list: the wheel moves three rows of <paramref name="rowHeight"/> per turn, and dragging the list moves it with the pointer like a touch screen (drag down = earlier rows;
+    /// a quick flick travels further). <paramref name="pixels"/> gets the change in pixels (positive = further down the list). A press that became a drag is no click any more.
     /// </summary>
     public static void ScrollerPixels(GameObject go, Func<double> rowHeight, Action<double> pixels)
     {
-        var trigger = go.GetComponent<EventTrigger>() ?? go.AddComponent<EventTrigger>();
-
-        var wheel = new EventTrigger.Entry { eventID = EventTriggerType.Scroll };
-        wheel.callback.AddListener((UnityAction<BaseEventData>)(data =>
+        Wheel(go, rowHeight, pixels);
+        On(go, EventTriggerType.BeginDrag, pointer => pointer.eligibleForClick = false);
+        On(go, EventTriggerType.Drag, pointer =>
         {
-            try
-            {
-                var pointer = data.TryCast<PointerEventData>();
-                if (pointer == null || pointer.scrollDelta.y == 0) return;
-                pixels((pointer.scrollDelta.y > 0 ? -WheelRows : WheelRows) * Math.Max(8, rowHeight()));
-            }
-            catch (Exception e)
-            {
-                Plugin.L.LogWarning("wheel: " + e.Message);
-            }
-        }));
-        trigger.triggers.Add(wheel);
-
-        var drag = new EventTrigger.Entry { eventID = EventTriggerType.Drag };
-        drag.callback.AddListener((UnityAction<BaseEventData>)(data =>
-        {
-            try
-            {
-                var pointer = data.TryCast<PointerEventData>();
-                if (pointer == null) return;
-                var (_, dy) = StarOverlay.Ingame.Protocol.LayoutMath.FromPointerDelta(pointer.delta.x, pointer.delta.y, UiRoot.Scale);
-                var height = Math.Max(8, rowHeight());
-                var boost = Math.Clamp(1 + Math.Abs(dy) / (height * 2), 1, 6);
-                if (dy != 0) pixels(-dy * boost);
-            }
-            catch (Exception e)
-            {
-                Plugin.L.LogWarning("list drag: " + e.Message);
-            }
-        }));
-        trigger.triggers.Add(drag);
+            var (_, dy) = StarOverlay.Ingame.Protocol.LayoutMath.FromPointerDelta(pointer.delta.x, pointer.delta.y, UiRoot.Scale);
+            var height = Math.Max(8, rowHeight());
+            // the faster the pointer moves, the more each pixel is worth (up to 6x)
+            var boost = Math.Clamp(1 + Math.Abs(dy) / (height * 2), 1, 6);
+            if (dy != 0) pixels(-dy * boost);
+        });
     }
+
+    /// <summary>The wheel part of <see cref="ScrollerPixels"/>.</summary>
+    public static void Wheel(GameObject go, Func<double> rowHeight, Action<double> pixels) =>
+        On(go, EventTriggerType.Scroll, pointer =>
+        {
+            if (pointer.scrollDelta.y == 0) return;
+            pixels((pointer.scrollDelta.y > 0 ? -WheelRows : WheelRows) * Math.Max(8, rowHeight()));
+        });
 
     public static Color Rgb(int value, float alpha = 1f) =>
         new(((value >> 16) & 0xFF) / 255f, ((value >> 8) & 0xFF) / 255f, (value & 0xFF) / 255f, alpha);

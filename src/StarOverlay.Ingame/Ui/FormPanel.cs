@@ -60,6 +60,7 @@ internal sealed class FormPanel
     GameObject _view;
     GameObject _content;
     Image _barTrack, _barThumb;
+    readonly ScrollGrip _barGrip; // drags the bar; not made anew with the form
     double _scroll, _maxScroll, _viewH, _contentH, _viewW;
 
     TextMeshProUGUI _timer;
@@ -67,14 +68,19 @@ internal sealed class FormPanel
     string _timerLead = "", _timerTail = ""; // the words around the count-down ("남은 시간 " ... " · 추정" in the bar of a compact form)
     long _timerSecond = long.MinValue;
 
-    public FormPanel(UiRoot root, string window, Transform parent)
+    public FormPanel(UiRoot root, string window, Transform parent, Transform grips)
     {
         _root = root;
         _window = window;
         _node = UiKit.Node("Form", parent);
+        _barGrip = new ScrollGrip(grips, parent, () => _rowH, () => _scroll, Scrolled);
     }
 
-    public void Hide() => _node.SetActive(false);
+    public void Hide()
+    {
+        _node.SetActive(false);
+        _barGrip.Hide();
+    }
 
     /// <summary>Draws the form from <paramref name="y"/> down over the rest of the body (<paramref name="h"/>); returns the height it takes.</summary>
     public double Apply(WidgetDto widget, double y, double w, double h)
@@ -99,6 +105,8 @@ internal sealed class FormPanel
                 foreach (var update in _updates) update();
             else Build(w, h);
         }
+
+        if (!_barGrip.Shown) PlaceBar(_form.Tabs.Count >= 2 ? TabH + MinGap : 0); // the form was hidden and is shown again as it was
 
         return h;
     }
@@ -329,6 +337,7 @@ internal sealed class FormPanel
             _barThumb = UiKit.Box("FormScrollThumb", _node.transform, new Color(1f, 1f, 1f, 0.5f));
             PlaceBar(top);
         }
+        else _barGrip.Hide();
 
         if (_reveal && _padTop >= 0)
         {
@@ -372,9 +381,10 @@ internal sealed class FormPanel
     {
         if (_barTrack == null) return;
         var thumb = Math.Min(_viewH, Math.Max(18, _viewH * _viewH / _contentH));
-        var offset = _maxScroll > 0 ? (_viewH - thumb) * Math.Clamp(_scroll / _maxScroll, 0, 1) : 0;
+        var offset = ScrollBarMath.ThumbTop(_scroll, _maxScroll, _viewH - thumb);
         UiKit.Place(_barTrack.gameObject, _viewW - BarWidth, top, BarWidth, _viewH);
         UiKit.Place(_barThumb.gameObject, _viewW - BarWidth, top + offset, BarWidth, thumb);
+        _barGrip.Place(_node.transform, _viewW, top, _viewH, thumb, _maxScroll);
     }
 
     void Tabs(double w)

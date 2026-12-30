@@ -17,7 +17,7 @@ internal static class ChatItems
     /// <summary>Where the k-th item link sits inside the text of a line (the window shows the item name there, as a link).</summary>
     public static string Marker(int index) => "\uE000" + index + "\uE001";
 
-    /// <summary>The text of a line with the item names (or shared positions) in place of its markers ("[이름]").</summary>
+    /// <summary>The text of a line with the item names (or shared positions and scores) in place of its markers ("[이름]").</summary>
     public static string Expand(ChatLineView line)
     {
         var text = line.Text;
@@ -40,14 +40,22 @@ internal static class ChatItems
         return scene.Length > 0 ? scene + " " + rest : rest;
     }
 
+    /// <summary>The text of a shared master mode score, the way the game's chat writes it (its ChatHyperlink row 1050001).</summary>
+    static string MasterText(string name) => name.Length > 0 ? name + " 님의 마스터의 증표" : "마스터의 증표";
+
+    // the rows of the game's ChatHyperlink table whose links are made below, from the message alone
+    const int ItemShare = 3000001, PositionShare = 3000002, MasterShare = 1050001;
+
     /// <summary>
     /// The text and the item links of a message. A hypertext message has no text of its own: the game sends placeholders (strings and items)
-    /// that are shown one after another, so the text is those strings in order with a marker where each item or shared position goes. Other placeholders
-    /// and broken ones are skipped.
+    /// that are shown one after another, so the text is those strings in order with a marker where each item, shared position or master mode score goes.
+    /// Other placeholders and broken ones are skipped.
+    /// The other notices and shares are the sentences of the game's own table (<see cref="ChatPhrases"/>). <paramref name="sender"/> names a score that carries no name of its own.
     /// </summary>
-    public static (string Text, IReadOnlyList<ChatLink> Links) Compose(ChatMsgInfo info)
+    public static (string Text, IReadOnlyList<ChatLink> Links) Compose(ChatMsgInfo info, string sender = "")
     {
         var links = new List<ChatLink>();
+        if (info.ChatHypertext?.ConfigId is not (ItemShare or PositionShare or MasterShare) && ChatPhrases.Of(info) is { } phrase) return ChatPhrases.Fill(phrase, info, sender);
         var contents = info.ChatHypertext?.HypertextContents;
         if (contents == null || contents.Count == 0) return (info.MsgText ?? "", links);
         var text = new System.Text.StringBuilder(info.MsgText ?? "");
@@ -84,13 +92,25 @@ internal static class ChatItems
                 {
                 }
             }
+            else if (holder.Type == PlaceHolderType.MasterMode)
+            {
+                try
+                {
+                    var name = PlaceHolderMasterMode.Parser.ParseFrom(holder.BytesContent).UserName.Trim();
+                    text.Append(Marker(links.Count));
+                    links.Add(new ChatLink(0, 1, MasterText(name.Length > 0 ? name : sender.Trim()), Master: true));
+                }
+                catch (InvalidProtocolBufferException)
+                {
+                }
+            }
         }
 
         return (text.ToString(), links);
     }
 
     /// <summary>The text of a string placeholder: plain UTF-8, or UTF-8 behind a length byte or a protobuf field header (the exact shape is not known).</summary>
-    static string StringOf(ByteString bytes)
+    internal static string StringOf(ByteString bytes)
     {
         var raw = bytes.ToByteArray();
         if (raw.Length == 0) return "";

@@ -53,6 +53,8 @@ internal sealed class WindowView
     double _barTop, _barHeight;
     double _barVisible, _barTotal; // the height that shows and the height of the whole list
     Image _barTrack, _barThumb;
+    readonly GameObject _grips; // lies like the body, but nothing in it is cut: the areas the scroll bars are dragged with
+    ScrollGrip _barGrip;
 
     const double BarWidth = 3;     // the bar is this wide (as thin as the chat window's), at the right edge of the body
     const double BarRoom = 8;      // the rows of a list with a bar are this much narrower
@@ -76,6 +78,7 @@ internal sealed class WindowView
         _panelGroup = _panel.AddComponent<CanvasGroup>();
         _body = UiKit.Node("Body", _panel.transform);
         _body.AddComponent<RectMask2D>();
+        _grips = UiKit.Node("Grips", _panel.transform);
         _header = UiKit.Node("Header", _window.transform);
         UiKit.Box("Bar", _header.transform, Bar, raycast: true);
         UiKit.Stretch(_header.transform.Find("Bar").gameObject);
@@ -211,6 +214,7 @@ internal sealed class WindowView
         _panelGroup.blocksRaycasts = false;
         _panelGroup.alpha = 1f;
         _body.SetActive(true);
+        _grips.SetActive(false);
         ApplyLayout(layout);
         FillBody(dto, layout);
     }
@@ -270,6 +274,7 @@ internal sealed class WindowView
         UiKit.SetText(_title, dto.Title);
         BuildButtons(dto);
         _body.SetActive(!layout.Collapsed);
+        _grips.SetActive(!layout.Collapsed);
         _handle.SetActive(!layout.Collapsed);
         // with the header hidden the window is still moved by a small corner handle (the resize triangle stays); the window stays clickable
         var hidden = layout.HeaderHidden && !layout.Collapsed;
@@ -308,6 +313,7 @@ internal sealed class WindowView
         UiKit.Place(_title.gameObject, 8, 0, Math.Max(10, w - 16), Header);
         var top = hidden ? 4 : Header + 2;
         UiKit.Place(_body, Pad, top, Math.Max(10, w - Pad * 2), Math.Max(10, height - top - 4));
+        UiKit.Place(_grips, Pad, top, Math.Max(10, w - Pad * 2), Math.Max(10, height - top - 4));
         UiKit.Place(_handle, w - 16, height - 16, 16, 16);
         if (_buttons.Count > 0) PlaceButtons(w);
     }
@@ -529,7 +535,7 @@ internal sealed class WindowView
                 {
                     // a form takes the rest of the body: its rows share that height
                     formShown = true;
-                    _formPanel ??= new FormPanel(_root, Id, _body.transform);
+                    _formPanel ??= new FormPanel(_root, Id, _body.transform, _grips.transform);
                     y += _formPanel.Apply(widget, y, bodyWidth, Math.Max(40, bodyHeight - y));
                     break;
                 }
@@ -679,19 +685,23 @@ internal sealed class WindowView
                 _barThumb.gameObject.SetActive(false);
             }
 
+            _barGrip?.Hide();
+
             return;
         }
 
         _barTrack ??= UiKit.Box("ScrollTrack", _body.transform, new Color(1f, 1f, 1f, 0.10f));
         _barThumb ??= UiKit.Box("ScrollThumb", _body.transform, new Color(1f, 1f, 1f, 0.5f));
         var thumb = Math.Min(_barHeight, Math.Max(18, _barHeight * _barVisible / _barTotal));
-        var offset = _maxScroll > 0 ? (_barHeight - thumb) * Math.Clamp(_scroll / _maxScroll, 0, 1) : 0;
+        var offset = ScrollBarMath.ThumbTop(_scroll, _maxScroll, _barHeight - thumb);
         UiKit.Place(_barTrack.gameObject, bodyWidth - BarWidth, _barTop, BarWidth, _barHeight);
         UiKit.Place(_barThumb.gameObject, bodyWidth - BarWidth, _barTop + offset, BarWidth, thumb);
         _barTrack.gameObject.SetActive(true);
         _barThumb.gameObject.SetActive(true);
         _barTrack.transform.SetAsLastSibling(); // above the rows
         _barThumb.transform.SetAsLastSibling();
+        _barGrip ??= new ScrollGrip(_grips.transform, _body.transform, () => _rowStep, () => _scroll, Scrolled);
+        _barGrip.Place(_body.transform, bodyWidth, _barTop, _barHeight, thumb, _maxScroll);
     }
 
     /// <summary>The rows of this window whose value follows the player are written again (<see cref="LiveView"/>).</summary>
@@ -805,7 +815,6 @@ internal sealed class WindowView
                 var slot = i;
                 var target = image.gameObject;
                 UiKit.Hover(target, () => _ui.ShowTip(target, _tips[slot]), () => _ui.HideTip(target)); // the note appears while the cursor rests on the icon
-                UiKit.ScrollerPixels(target, () => 24, scrolled); // a hover handler on the icon would swallow the wheel and the drag, so pass them on
             }
             _left = UiKit.Text("Left", _root.transform, 15, Color.white, TextAlignmentOptions.MidlineLeft);
             _right = UiKit.Text("Right", _root.transform, 14, Color.white, TextAlignmentOptions.MidlineRight);
@@ -904,7 +913,7 @@ internal sealed class WindowView
 
             _rank.gameObject.SetActive(true);
             _left.gameObject.SetActive(true);
-            var ink = row.TextColor != 0 ? UiKit.Rgb(row.TextColor) : row.Dead ? new Color(1f, 0.6f, 0.6f, 1f) : Color.white;
+            var ink = row.TextColor != 0 ? UiKit.Rgb(row.TextColor) : Color.white; // the colour of a dead person comes with the row (MeterColors.Dead)
             var icon = Math.Max(14, _h - 8);
             var x = row.StripeColor != 0 ? 8.0 : 4.0;
             _rank.fontSize = size;

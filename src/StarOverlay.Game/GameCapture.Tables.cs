@@ -36,7 +36,6 @@ public sealed partial class GameCapture
     static string MonsterTable => TablePath("MonsterTable.json");
     static string ItemTable => TablePath("ItemTable.json");
     static string EquipTable => TablePath("EquipTable.json");
-    static string EquipAttrLibTable => TablePath("EquipAttrLibTable.json");
 
     /// <summary>The service got newly dumped game tables: read every table again.</summary>
     public static void ReloadTables() => LoadNames();
@@ -135,9 +134,13 @@ public sealed partial class GameCapture
         if (dungeons.Vault.Count > 0) _vaultScenes = dungeons.Vault;
         var items = ReadItems(ItemTable);
         if (items.Count > 0) ItemBook.Set(items);
+        var phrases = ChatPhrases.Read(TablePath("ChatHyperlink.json"));
+        if (phrases.Count > 0) ChatPhrases.Set(phrases);
+        var buildings = ChatPhrases.ReadBuildings(TablePath("UnionBuildingTable.json"));
+        if (buildings.Count > 0) ChatPhrases.SetBuildings(buildings);
         var bosses = ReadBosses(MonsterTable);
         if (bosses.Count > 0) _bosses = bosses;
-        AccessoryGear.UseTables(EquipTable, EquipAttrLibTable);
+        GearJobs.UseTable(EquipTable);
     }
 
     static Dictionary<int, string> _extremeKinds = [];

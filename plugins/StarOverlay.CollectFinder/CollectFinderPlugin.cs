@@ -66,7 +66,7 @@ public sealed class CollectFinderPlugin : IPlugin
     private long _failureAt;
     private CancellationTokenSource? _stop;
 
-    public PluginInfo Info { get; } = new("collect.finder", "수집품", "0.4.16");
+    public PluginInfo Info { get; } = new("collect.finder", "수집품", "0.4.17");
 
     public void Load(IPluginContext context)
     {

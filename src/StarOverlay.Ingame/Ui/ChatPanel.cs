@@ -80,6 +80,8 @@ internal sealed class ChatPanel
     bool _userScrolled;    // the last move of the view was made by the user (wheel or drag), not by new messages
     Image _barTrack;
     Image _barThumb;
+    readonly ScrollGrip _barGrip;
+    double _maxOffset; // how far the messages drawn last can be scrolled back
     int _lastCount;
     long _lastTail;
     string _signature = "";
@@ -122,11 +124,13 @@ internal sealed class ChatPanel
         var back = UiKit.Box("ListBack", _list.transform, new Color(0.1f, 0.11f, 0.14f, 0.9f), raycast: true);
         UiKit.Stretch(back.gameObject);
         // wheel and drag move through older messages (drag down = older)
-        UiKit.Scroller(back.gameObject, RowPixels, rows => ScrollBy(-rows * RowPixels));
+        UiKit.ScrollerPixels(_list, () => RowPixels, pixels => ScrollBy(-pixels));
         _barTrack = UiKit.Box("BarTrack", _list.transform, new Color(1f, 1f, 1f, 0.06f));
         _barThumb = UiKit.Box("BarThumb", _list.transform, new Color(1f, 1f, 1f, 0.35f));
         _barTrack.gameObject.SetActive(false);
         _barThumb.gameObject.SetActive(false);
+        // counted from the oldest message, as the bar is; only inside the list, left of the ">"
+        _barGrip = new ScrollGrip(_list.transform, _list.transform, () => RowPixels, () => _maxOffset - _offset, pixels => ScrollBy(-pixels), inside: 12, outside: 0);
         // the ">": a thin strip at the right edge that opens the box with the stickers (the starred and the ones sent last); it is the "<" that closes the box again
         _plusLabel = UiKit.Button("Plus", _root.transform, ">", PlusIdle, TogglePicker);
         _plusLabel.fontSize = 12;
@@ -417,7 +421,7 @@ internal sealed class ChatPanel
     void ScrollBy(double pixels)
     {
         if (_widget == null) return;
-        var next = Math.Max(0, _offset + pixels);
+        var next = Math.Clamp(_offset + pixels, 0, _maxOffset);
         if (Math.Abs(next - _offset) < 0.01) return;
         _offset = next;
         _signature = "";
@@ -522,8 +526,7 @@ internal sealed class ChatPanel
                     }
                 }
 
-                var maxOffset = content - _h;
-                _offset = Math.Clamp(_offset, 0, maxOffset);
+                _offset = Math.Clamp(_offset, 0, content - _h);
                 _anchorId = 0;
                 if (_offset > 0)
                 {
@@ -586,14 +589,21 @@ internal sealed class ChatPanel
     {
         _barTrack.gameObject.SetActive(show);
         _barThumb.gameObject.SetActive(show);
-        if (!show) return;
+        _maxOffset = show ? content - _h : 0;
+        if (!show)
+        {
+            _barGrip.Hide();
+            return;
+        }
+
         const double width = 3;
         var x = listWidth - width - 2;
         var thumb = Math.Max(18, _h * _h / content);
-        var maxOffset = Math.Max(1, content - _h);
-        var top = (_h - thumb) * (1 - Math.Min(1, _offset / maxOffset)); // offset 0 = the newest = the thumb at the bottom
+        var top = ScrollBarMath.ThumbTop(_maxOffset - _offset, _maxOffset, _h - thumb); // offset 0 = the newest = the thumb at the bottom
         UiKit.Place(_barTrack.gameObject, x, 2, width, _h - 4);
         UiKit.Place(_barThumb.gameObject, x, top, width, thumb);
+        _barGrip.Place(_list.transform, listWidth, 0, _h, thumb, _maxOffset);
+        _barGrip.ToFront(); // over the messages made since
     }
 
     static readonly string NameColor = "FFD98A"; // the orange of the first design
@@ -601,7 +611,7 @@ internal sealed class ChatPanel
     /// <summary>"[월드] 이름": the channel tag in the channel's colour, the name in orange.</summary>
     static readonly Color Brief = new(0.62f, 0.66f, 0.73f, 1f); // the grey of the IME line
 
-    static bool IsSystem(ChatLineDto line) => line.Channel == "시스템";
+    static bool IsSystem(ChatLineDto line) => line.Channel == "시스템" || line.Name.Length == 0; // a notice of the game (guild news ...) has no sender
 
     string NameLine(ChatLineDto line)
     {
@@ -624,7 +634,7 @@ internal sealed class ChatPanel
     {
         if (StickerCache.NameOf(line.Text) != null) return "[스티커]"; // shown as a picture once it is copied; never as the raw code, and never translated
         var sb = new StringBuilder();
-        var system = line.Channel == "시스템"; // loot and notices are drawn small, like the IME line
+        var system = IsSystem(line); // loot and notices are drawn small, like the IME line
         if (system) sb.Append("<size=").Append(Math.Max(8, _size - 2)).Append('>');
         // each linked item is its "[name]" inside the text, drawn in the colour of its quality and clickable (one not found in the text goes to the end)
         var at = 0;
@@ -688,13 +698,19 @@ internal sealed class ChatPanel
         var index = TMP_TextUtilities.FindIntersectingLink(bubble.Body, new Vector3(screenPoint.x, screenPoint.y, 0f), camera);
         if (index < 0 || index >= bubble.Links.Count) return;
         var link = bubble.Links[index];
-        if (link.Position)
+        if (link.Shared)
         {
-            // a shared position: the game's own map opens at it, as when its chat link is clicked (the game keeps the message in its chat data)
+            if (bubble.Source != null) ItemLink.OpenOwn(bubble.Source.Channel, bubble.Source.MsgId, link.Notice);
+            return;
+        }
+
+        if (link.Position || link.Master)
+        {
+            // a shared position (the game's own map opens at it) or master mode score (its window opens), as when its chat link is clicked (the game keeps the message in its chat data)
             var ordinal = 0;
             for (var i = 0; i < index; i++)
-                if (bubble.Links[i].Position) ordinal++;
-            if (bubble.Source != null) ItemLink.OpenPosition(bubble.Source.Channel, bubble.Source.MsgId, ordinal);
+                if (link.Master ? bubble.Links[i].Master : bubble.Links[i].Position) ordinal++; // counted among its own kind
+            if (bubble.Source != null) ItemLink.OpenShared(bubble.Source.Channel, bubble.Source.MsgId, ordinal, link.Master);
             return;
         }
 
@@ -711,7 +727,7 @@ internal sealed class ChatPanel
 
     Bubble Take(int index)
     {
-        while (_bubbles.Count <= index) _bubbles.Add(new Bubble(_list.transform, Copy, OpenCard, ItemClicked, rows => ScrollBy(-rows * RowPixels)));
+        while (_bubbles.Count <= index) _bubbles.Add(new Bubble(_list.transform, Copy, OpenCard, ItemClicked));
         return _bubbles[index];
     }
 
@@ -858,7 +874,7 @@ internal sealed class ChatPanel
         public string Original = "";
         public List<ChatLinkDto> Links = NoLinks;
 
-        public Bubble(Transform parent, Action<Bubble> copy, Action<Bubble> open, Action<Bubble, Vector2> item, Action<int> scroll)
+        public Bubble(Transform parent, Action<Bubble> copy, Action<Bubble> open, Action<Bubble, Vector2> item)
         {
             Root = UiKit.Node("Bubble", parent);
             UiKit.Stretch(Root); // the parts below are placed from this object's top-left, so it must cover the whole list (a bare object is 100x100 around the centre)
@@ -876,12 +892,11 @@ internal sealed class ChatPanel
             Name = UiKit.Text("Name", Root.transform, 15, Color.white, TextAlignmentOptions.TopLeft);
             var hit = UiKit.Button("NameHit", Root.transform, "", new Color(1f, 1f, 1f, 0.004f), () => open(this));
             NameHit = hit.transform.parent.gameObject;
-            UiKit.Scroller(NameHit, RowPixels, scroll); // the name line must not swallow the wheel and the drag
             Body = UiKit.Text("Body", Root.transform, 15, Color.white, TextAlignmentOptions.TopLeft);
             Body.enableWordWrapping = true;
             Body.overflowMode = TextOverflowModes.Overflow;
             Body.raycastTarget = true; // a click on a linked item in the text opens its card
-            UiKit.Scroller(Body.gameObject, RowPixels, scroll); // the text must not swallow the wheel and the drag
+            UiKit.PassScroll(Body.gameObject); // the text must not swallow the wheel and the drag
             var click = new UnityEngine.EventSystems.EventTrigger.Entry { eventID = UnityEngine.EventSystems.EventTriggerType.PointerClick };
             click.callback.AddListener((UnityEngine.Events.UnityAction<UnityEngine.EventSystems.BaseEventData>)(data =>
             {
@@ -907,7 +922,6 @@ internal sealed class ChatPanel
             // copy button at the right end of the name line
             var label = UiKit.Button("Copy", Root.transform, "복사", CopyIdle, () => copy(this));
             CopyBox = label.transform.parent.gameObject;
-            UiKit.Scroller(CopyBox, RowPixels, scroll);
             CopyBack = CopyBox.GetComponent<Image>();
             var icon = UiKit.Icon("copy");
             if (icon != null) UiKit.SetIcon(label, icon);

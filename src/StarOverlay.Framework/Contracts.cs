@@ -126,7 +126,8 @@ public sealed record EncounterPlayerView(
     IReadOnlyList<MeterImagineView>? Imagines = null,
     long FirstHitTicks = 0);
 
-public sealed record EncounterHead(string Id, string Name, DateTime Started, bool Current, string EndReason = "");
+/// <param name="MeterSeconds">The time the meter window showed for the fight; null in records from before it was saved.</param>
+public sealed record EncounterHead(string Id, string Name, DateTime Started, bool Current, string EndReason = "", DateTime? Ended = null, double? MeterSeconds = null);
 
 public sealed record EncounterView(
     string Id,
@@ -136,7 +137,8 @@ public sealed record EncounterView(
     bool Current,
     long TotalDamage,
     IReadOnlyList<EncounterPlayerView> Players,
-    string EndReason = "");
+    string EndReason = "",
+    double? MeterSeconds = null);
 
 /// <summary>One round icon. The window counts the remaining time itself from <paramref name="EndsAtMs"/> (this PC's clock), so the plugin gives no remaining seconds.</summary>
 public sealed record IconView(

@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 
 namespace StarOverlay.Framework;
@@ -73,9 +71,9 @@ public sealed class SpecStore : IDisposable
         _upsert.CommandText = """
             INSERT INTO spec(id, spec, "check", fightPoint, farSea, season) VALUES ($id, $spec, $check, $fight, $far, $season)
             ON CONFLICT(id) DO UPDATE SET
-                spec = CASE WHEN excluded.season > spec.season OR (excluded.season = spec.season AND (spec."check" = 0 OR excluded."check" = 1 OR excluded.fightPoint > spec.fightPoint)) THEN excluded.spec ELSE spec.spec END,
-                "check" = CASE WHEN excluded.season > spec.season OR (excluded.season = spec.season AND (spec."check" = 0 OR excluded."check" = 1 OR excluded.fightPoint > spec.fightPoint)) THEN excluded."check" ELSE spec."check" END,
-                fightPoint = CASE WHEN excluded.season > spec.season OR (excluded.season = spec.season AND (spec."check" = 0 OR excluded."check" = 1 OR excluded.fightPoint > spec.fightPoint)) THEN excluded.fightPoint ELSE spec.fightPoint END,
+                spec = CASE WHEN excluded.season > spec.season OR (excluded.season = spec.season AND (spec."check" = 0 OR excluded."check" = 1)) THEN excluded.spec ELSE spec.spec END,
+                "check" = CASE WHEN excluded.season > spec.season OR (excluded.season = spec.season AND (spec."check" = 0 OR excluded."check" = 1)) THEN excluded."check" ELSE spec."check" END,
+                fightPoint = CASE WHEN excluded.season > spec.season OR (excluded.season = spec.season AND (spec."check" = 0 OR excluded."check" = 1)) THEN excluded.fightPoint ELSE spec.fightPoint END,
                 farSea = CASE WHEN excluded.season >= spec.season THEN excluded.farSea ELSE spec.farSea END,
                 season = MAX(spec.season, excluded.season)
             """;
@@ -85,18 +83,18 @@ public sealed class SpecStore : IDisposable
         _upsert.Parameters.Add("$fight", SqliteType.Integer);
         _upsert.Parameters.Add("$far", SqliteType.Integer);
         _upsert.Parameters.Add("$season", SqliteType.Integer);
-        if (folder != null) ImportJson(Path.Combine(folder, "spec-db.json"));
     }
 
+    /// <summary>Brings the confirmed characters into <see cref="SpecBook"/>. The rows an old version only guessed stay in the file, unused.</summary>
     public void Load()
     {
         lock (_gate)
         {
             using var read = _db.CreateCommand();
-            read.CommandText = "SELECT id, spec, \"check\", fightPoint, farSea, season FROM spec";
+            read.CommandText = "SELECT id, spec, fightPoint, farSea, season FROM spec WHERE \"check\" <> 0";
             using var rows = read.ExecuteReader();
             while (rows.Read())
-                SpecBook.Remember(rows.GetInt64(0), rows.GetString(1), rows.GetInt64(2) != 0, rows.GetInt64(3), rows.GetInt64(4) != 0, (int)rows.GetInt64(5));
+                SpecBook.Remember(rows.GetInt64(0), rows.GetString(1), true, rows.GetInt64(2), rows.GetInt64(3) != 0, (int)rows.GetInt64(4));
         }
     }
 
@@ -126,26 +124,6 @@ public sealed class SpecStore : IDisposable
         }
     }
 
-    public void Delete(IReadOnlyList<long> ids)
-    {
-        if (ids.Count == 0) return;
-        lock (_gate)
-        {
-            using var tx = _db.BeginTransaction();
-            using var delete = _db.CreateCommand();
-            delete.Transaction = tx;
-            delete.CommandText = "DELETE FROM spec WHERE id = $id";
-            var id = delete.Parameters.Add("$id", SqliteType.Integer);
-            foreach (var row in ids)
-            {
-                id.Value = row;
-                delete.ExecuteNonQuery();
-            }
-
-            tx.Commit();
-        }
-    }
-
     public void Dispose()
     {
         lock (_gate)
@@ -154,42 +132,6 @@ public sealed class SpecStore : IDisposable
             _db.Dispose();
         }
     }
-
-    void ImportJson(string path)
-    {
-        if (!File.Exists(path)) return;
-        using var count = _db.CreateCommand();
-        count.CommandText = "SELECT COUNT(*) FROM spec";
-        if (Convert.ToInt64(count.ExecuteScalar()) > 0) return;
-        FileBody? body;
-        try
-        {
-            body = JsonSerializer.Deserialize<FileBody>(File.ReadAllText(path), Json);
-        }
-        catch (JsonException)
-        {
-            return;
-        }
-
-        if (body?.Players == null) return;
-        var rows = new List<(long Id, string Spec, bool Check, long FightPoint, bool FarSea, int Season)>();
-        foreach (var row in body.Players)
-        {
-            if (row.Id == 0 || string.IsNullOrEmpty(row.Spec)) continue;
-            rows.Add((row.Id, row.Spec, false, 0, false, LegacySeason));
-        }
-
-        Save(rows);
-        File.Move(path, path + ".imported", true);
-    }
-
-    static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    };
-
-    sealed record FileBody(Row[] Players);
 
     void EnsureColumns()
     {
@@ -230,6 +172,4 @@ public sealed class SpecStore : IDisposable
             alter.ExecuteNonQuery();
         }
     }
-
-    sealed record Row(long Id, string Spec);
 }

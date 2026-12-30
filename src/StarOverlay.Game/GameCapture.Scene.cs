@@ -17,14 +17,12 @@ namespace StarOverlay.Game;
 
 public sealed partial class GameCapture
 {
-    void OnEnter(ReadOnlySpan<byte> payload, ExtraPacketData _)
+    internal void OnEnter(ReadOnlySpan<byte> payload, ExtraPacketData _)
     {
         try
         {
             var info = EnterScene.Parser.ParseFrom(payload).EnterSceneInfo;
             if (info == null) return;
-            TraceSceneAttrs("enter scene " + info.SceneGuid, info.SceneAttrs); // development builds: is there anything about opened chests (scene-diag.txt)
-            TraceSceneAttrs("enter subscene", info.SubsceneAttrs);
             var step = SceneStep.Same;
             var arrived = false;
             lock (_gate)
@@ -41,12 +39,18 @@ public sealed partial class GameCapture
                     _self = player.Uuid;
                     AdmitSelf(player.Uuid);
                     var fighter = Take(player.Uuid);
+                    fighter.Sight = Sight.In;
+                    fighter.FarDead = null;
+                    fighter.State = -1;
+                    LiveCombat.SetSelfInCombat(false); // the server leaves the combat state out of the entry when there is no fight: the one from before must not stay
                     if (player.Attrs?.Attrs != null) ReadAttrs(fighter, player.Attrs.Attrs, player.Uuid);
+                    // the own character does not appear like the others: all its buffs can only be told here
+                    if (player.BuffInfos != null) ReadSpecBuffs(player.Uuid, fighter, player.BuffInfos.BuffInfos);
+                    else DecideSpec(player.Uuid, fighter);
                 }
 
                 _seen = true;
                 _entered = true;
-                RefreshImagineSpecs();
             }
 
             if (arrived)
@@ -75,11 +79,9 @@ public sealed partial class GameCapture
             var attrs = SyncSceneAttrs.Parser.ParseFrom(payload).Attrs;
             if (attrs == null) return;
             SceneStep step;
-            int sceneId;
             lock (_gate)
             {
                 step = ReadScene(attrs);
-                sceneId = _sceneId;
             }
 
             if (step == SceneStep.Same) return;
@@ -87,8 +89,7 @@ public sealed partial class GameCapture
             PublishLocation();
             if (step == SceneStep.Reset)
             {
-                LiveCombat.NoteScene(sceneId);
-                LiveCombat.NoteMap(); // the map id may be the same (channel move): the meter must still start fresh
+                LiveCombat.NoteMap(); // also when the map id is the same (channel move): the meter must start fresh
             }
         }
         catch (Exception ex)
@@ -148,7 +149,8 @@ public sealed partial class GameCapture
     {
         try
         {
-            var sceneId = (int)(SyncContainerData.Parser.ParseFrom(payload).VData?.SceneData?.LevelMapId ?? 0);
+            var data = SyncContainerData.Parser.ParseFrom(payload).VData;
+            var sceneId = (int)(data?.SceneData?.LevelMapId ?? 0);
             var loaded = false;
             lock (_gate)
             {
@@ -246,6 +248,7 @@ public sealed partial class GameCapture
 
     void BeginFreshRoster(bool awaitSelf)
     {
+        TraceViewReset();
         _fighters.Clear();
         _fighting.Clear();
         _monsters.Clear();
@@ -359,18 +362,13 @@ public sealed partial class GameCapture
 
     internal void NoteDungeon(EDungeonState state)
     {
-        var close = false;
-        var kind = EncounterEndKind.DungeonEnd;
         lock (_gate)
         {
-            close = state == EDungeonState.DungeonStateEnd && _dungeonState != state && LiveCombat.Encounters;
+            var close = state == EDungeonState.DungeonStateEnd && _dungeonState != state && LiveCombat.Encounters;
             _dungeonState = state;
             // a Stimen Vault ends both when every enemy is down and when its time runs out: the record tells which
-            if (_vaultScenes.Contains(_sceneId)) kind = _vaultCleared ? EncounterEndKind.VaultClear : EncounterEndKind.VaultFail;
+            if (close) EndFight(!_vaultScenes.Contains(_sceneId) ? EncounterEndKind.DungeonEnd : _vaultCleared ? EncounterEndKind.VaultClear : EncounterEndKind.VaultFail);
         }
-
-        if (close)
-            EndEncounter(EncounterEndDelay, kind); // the dungeon end signal clears the meter three seconds later, not at the same instant
     }
 
     const string ProgressStateVar = "ProgressState";
@@ -382,7 +380,6 @@ public sealed partial class GameCapture
     /// </summary>
     internal void NoteProgressState(int value, bool live)
     {
-        var schedule = false;
         lock (_gate)
         {
             var previous = _progressState;
@@ -391,15 +388,10 @@ public sealed partial class GameCapture
             if (!_masterScenes.Contains(_sceneId) && !_extremeHardScenes.Contains(_sceneId) && !_guildHuntScenes.Contains(_sceneId)) return;
             if (!_fighters.Values.Any(fighter => fighter.Damage > 0)) return;
             _sectionCleared = true;
-            schedule = true;
-        }
-
-        if (schedule)
-        {
 #if DEV_TOOLS
             DiagLine("ProgressState 0->1 -> section-clear");
 #endif
-            LiveCombat.ScheduleEncounterEnd(TimeSpan.FromSeconds(3), EncounterEndKind.SectionClear);
+            EndFight(EncounterEndKind.SectionClear);
         }
     }
 
@@ -413,6 +405,18 @@ public sealed partial class GameCapture
             if (surveyTargets != null) _surveyTargets = surveyTargets.ToHashSet();
             _fighters.Clear();
             if (damaged) _fighters[1] = new Fighter { Damage = 1000 };
+        }
+    }
+
+    /// <summary>For the tests: a raid (or, when <paramref name="raid"/> is false, a guild hunt) with these bosses.</summary>
+    internal void ArrangeBosses(int sceneId, bool raid, int[] bosses)
+    {
+        lock (_gate)
+        {
+            _sceneId = sceneId;
+            _raidScenes = raid ? [sceneId] : [];
+            _guildHuntScenes = raid ? [] : [sceneId];
+            _bosses = bosses.ToHashSet();
         }
     }
 
@@ -443,7 +447,6 @@ public sealed partial class GameCapture
         }
 
         if (targetId <= 0 || targetId is 3010101 or 3010102) return "ignored-id";
-        var schedule = false;
         lock (_gate)
         {
             if (!_masterScenes.Contains(_sceneId) && !_extremeHardScenes.Contains(_sceneId) && !_guildHuntScenes.Contains(_sceneId)) return "scene-not-recorded";
@@ -467,16 +470,9 @@ public sealed partial class GameCapture
 
             _clearedTargets.Add(targetId);
             _sectionCleared = true;
-            schedule = true;
-        }
-
-        if (schedule)
-        {
-            LiveCombat.ScheduleEncounterEnd(TimeSpan.FromSeconds(3), EncounterEndKind.SectionClear);
+            EndFight(EncounterEndKind.SectionClear);
             return "section-clear";
         }
-
-        return "none";
     }
 
     SceneStep ReadScene(AttrCollection attrs)

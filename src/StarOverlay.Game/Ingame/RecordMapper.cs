@@ -17,7 +17,7 @@ public static class RecordMapper
         IReadOnlyList<EncounterHead> heads;
         try
         {
-            heads = log.Heads?.Invoke() ?? log.Records().Select(r => new EncounterHead(r.Id, r.Name, r.Started, r.Current, r.EndReason)).ToList();
+            heads = log.Heads?.Invoke() ?? log.Records().Select(r => new EncounterHead(r.Id, r.Name, r.Started, r.Current, r.EndReason, r.Ended, r.MeterSeconds)).ToList();
         }
         catch (Exception)
         {
@@ -25,16 +25,22 @@ public static class RecordMapper
         }
 
         return heads.OrderByDescending(h => h.Started).Take(MaxHeads)
-            .Select(h => new RecordHeadDto { Id = h.Id, Name = h.Name, Started = h.Started.ToString("MM-dd HH:mm"), Current = h.Current, EndReason = h.EndReason })
+            .Select(h => new RecordHeadDto { Id = h.Id, Name = h.Name, Started = h.Started.ToString("MM-dd HH:mm"), Current = h.Current, EndReason = h.EndReason, Elapsed = Elapsed(h.Started, h.Ended, h.MeterSeconds) })
             .ToList();
     }
+
+    /// <summary>The time the meter showed for the fight; an older record without it lasts from its first damage to its end, and one without an end has none ("").</summary>
+    static string Elapsed(DateTime started, DateTime? ended, double? meterSeconds) =>
+        meterSeconds is { } seconds ? UiSnapshotBuilder.FormatElapsed(TimeSpan.FromSeconds(seconds))
+        : ended is { } end ? UiSnapshotBuilder.FormatElapsed(end.ToUniversalTime() - started.ToUniversalTime()) // the start is saved in local time, the end in UTC
+        : "";
 
     /// <summary>The ids of the <paramref name="count"/> oldest records of the whole log (not just the newest ones the window lists).</summary>
     public static List<string> OldestIds(PluginEncounterLog log, int count)
     {
         try
         {
-            var heads = log.Heads?.Invoke() ?? log.Records().Select(r => new EncounterHead(r.Id, r.Name, r.Started, r.Current, r.EndReason)).ToList();
+            var heads = log.Heads?.Invoke() ?? log.Records().Select(r => new EncounterHead(r.Id, r.Name, r.Started, r.Current, r.EndReason, r.Ended, r.MeterSeconds)).ToList();
             return heads.Where(h => !h.Current).OrderBy(h => h.Started).Take(count).Select(h => h.Id).ToList();
         }
         catch (Exception)
@@ -106,6 +112,7 @@ public static class RecordMapper
             Name = view.Name,
             Started = view.Started.ToString("MM-dd HH:mm"),
             EndReason = view.EndReason,
+            Elapsed = Elapsed(view.Started, view.Ended, view.MeterSeconds),
             TotalDamage = view.TotalDamage,
             Seconds = seconds,
             Players = players,

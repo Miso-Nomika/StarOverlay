@@ -123,7 +123,6 @@ static partial class HeldSkillRepeater
     {
         try
         {
-            DevOpenGate(skillEnt);
             if (_firingCondition) return true;
             if (!_active && !_pressReport) return true; // neither the repeat nor the report is on (the hooks stay in): nothing to do, and no reading of the skill
             // the low-height check of "전투 개선" is set by CombatForms.BeforeFormFire (a prefix that runs before this one), not here
@@ -153,7 +152,6 @@ static partial class HeldSkillRepeater
                 // neither a key press nor our repeat: the game replays a press it kept in its own input cache (a press made before the buff appeared). The rules apply to it as well, so the skill
                 // does not go out once more after the buff appeared. It waits for the condition skill only while a key is still held (its repeat tries the condition skill again); with no key
                 // held, nothing would try again, so a condition skill that cannot go out right now lets the skill go
-                DevOutsideFire(skillEnt);
                 if (skillEnt != null && TryConditionFire(skillEnt, Held.Count > 0))
                 {
                     __result = true;

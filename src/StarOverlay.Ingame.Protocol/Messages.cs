@@ -87,6 +87,7 @@ public static class CommandAction
     public const string Channels = "channels";          // chat window: value = bit mask of the shown channels
     public const string ChatSeen = "chat-seen";         // chat window: value = the line ids of the messages on the screen now, separated by commas (only these are translated)
     public const string ChatResync = "chat-resync";     // agent: window = plugin id, key = chat widget id (empty: every chat of the window): send all lines again (a change did not fit, or the window was made again)
+    public const string ClientNotice = "client-notice"; // agent: a notice the game made itself: value = its number, then a line "gap=value" for each of its values
     public const string RowsResync = "rows-resync";     // agent: window = plugin id, key = list widget id (empty: every such list of the window): send all rows again (a change did not fit, or the window was made again)
     public const string Edit = "edit";                  // editor widget: window = plugin id, key = "<widget id>:<row key>", value = add, delete, up, down, field:<name> or set:<field>=<value>
     public const string Presets = "presets";            // agent: window "quick.preset", value = the presets read from the game, one per line: "kind|id|name|state" (state: current, ready, empty, locked)
@@ -914,6 +915,15 @@ public sealed class ChatLinkDto
 
     /// <summary>A shared position, not an item (ItemId is 0): clicking it opens the game's map at that position.</summary>
     public bool Position { get; set; }
+
+    /// <summary>A shared master mode score, not an item (ItemId is 0): clicking it opens the game's window of that score.</summary>
+    public bool Master { get; set; }
+
+    /// <summary>Anything else the game makes clickable in a message (ItemId is 0): a click does what the message's own link does in the game.</summary>
+    public bool Shared { get; set; }
+
+    /// <summary>With <see cref="Shared"/>, in a notice the game made itself: its number (such a notice has no message id; 0 = a message of the server).</summary>
+    public int Notice { get; set; }
 }
 
 public sealed class FrameButtonDto
@@ -1040,6 +1050,9 @@ public sealed class RecordHeadDto
 
     /// <summary>Why the fight ended ("보스 처치", "직접 초기화"...), empty while it is going on.</summary>
     public string EndReason { get; set; } = "";
+
+    /// <summary>The time the meter showed for the fight ("12:34"), empty when it is not known.</summary>
+    public string Elapsed { get; set; } = "";
 }
 
 public sealed class RecordDto
@@ -1051,6 +1064,9 @@ public sealed class RecordDto
     public string Started { get; set; } = "";
 
     public string EndReason { get; set; } = "";
+
+    /// <summary>The same time as in the list.</summary>
+    public string Elapsed { get; set; } = "";
 
     public long TotalDamage { get; set; }
 

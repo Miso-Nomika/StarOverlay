@@ -59,7 +59,7 @@ public sealed class TradeAutoPlugin : IPlugin
     private int _chatSeen;
     private DateTime _chatSince = DateTime.Now;
 
-    public PluginInfo Info { get; } = new("trade.auto", "거래소 <dev>", "0.4.16");
+    public PluginInfo Info { get; } = new("trade.auto", "거래소 <dev>", "0.4.17");
 
     public void Load(IPluginContext context)
     {

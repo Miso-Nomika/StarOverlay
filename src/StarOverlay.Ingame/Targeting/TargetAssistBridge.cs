@@ -179,8 +179,11 @@ static partial class TargetAssistBridge
         }
     }
 
-    /// <summary>The game's entity manager (asked every frame and in the hooks).</summary>
-    internal static ZEntityMgr Manager() => ZEntityMgr.Instance;
+    /// <summary>
+    /// The game's entity manager, null until the game has made it (asked every frame and in the hooks). Instance makes one on the spot when there is none: before the login the game then finds
+    /// its own "duplicated", and the entry into the map ends with error 50000.
+    /// </summary>
+    internal static ZEntityMgr Manager() => ZEntityMgr.IsCreated ? ZEntityMgr.Instance : null;
 
     static object Instance(string typeName)
     {

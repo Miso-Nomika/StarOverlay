@@ -1,10 +1,13 @@
 namespace StarOverlay.Framework;
 
-/// <summary>One chat line. <paramref name="World"/> is the world chat channel number a "월드" line belongs to (0 = not a world line or not known).</summary>
-/// <summary>An item linked in a chat message, or a shared position (<paramref name="Place"/> is its text, "몽테놀 계곡 60 채널 (375, 326, 123)"; ItemId is 0 then).</summary>
-public sealed record ChatLink(int ItemId, long Count, string Place = "");
+/// <summary>One chat line. <paramref name="World"/> is the world chat channel number a "월드" line belongs to (0 = not a world line or not known). <paramref name="Notice"/>: a sentence of the game itself, not of a player (never translated).</summary>
+/// <summary>An item linked in a chat message, or a shared position (<paramref name="Place"/> is its text, "몽테놀 계곡 60 채널 (375, 326, 123)"; ItemId is 0 then),
+/// or a shared master mode score (<paramref name="Master"/>; <paramref name="Place"/> is its text, "이름 님의 마스터의 증표"),
+/// or anything else the game makes clickable in a message (<paramref name="Shared"/>: a shared home or fishing record, "바로가기"; <paramref name="Place"/> is its text,
+/// <paramref name="Notice"/> the number of the notice when the game made it itself, without a message).</summary>
+public sealed record ChatLink(int ItemId, long Count, string Place = "", bool Master = false, bool Shared = false, int Notice = 0);
 
-public sealed record ChatLineView(DateTime At, string Channel, string Name, string Text, int World = 0, IReadOnlyList<ChatLink>? Links = null, bool Self = false, long CharId = 0, long MsgId = 0);
+public sealed record ChatLineView(DateTime At, string Channel, string Name, string Text, int World = 0, IReadOnlyList<ChatLink>? Links = null, bool Self = false, long CharId = 0, long MsgId = 0, bool Notice = false);
 
 public static class LiveChat
 {
@@ -39,7 +42,7 @@ public static class LiveChat
     /// Adds a line. <paramref name="at"/> is when it was said (null = now); an older line (chat history) is placed among the
     /// newer ones by time. <paramref name="world"/> is the world channel of a history line (null = the channel the game is on now).
     /// </summary>
-    public static bool Add(long messageId, string channel, string name, string text, DateTime? at = null, int? world = null, IReadOnlyList<ChatLink>? links = null, bool self = false, long charId = 0)
+    public static bool Add(long messageId, string channel, string name, string text, DateTime? at = null, int? world = null, IReadOnlyList<ChatLink>? links = null, bool self = false, long charId = 0, bool notice = false)
     {
         text = text.Trim();
         if (text.Length == 0) return false;
@@ -55,7 +58,7 @@ public static class LiveChat
             }
 
             var channelNumber = channel == WorldChannelName ? world ?? WorldChannel : 0;
-            var line = new ChatLineView(at ?? DateTime.Now, channel, name, text, channelNumber, links is { Count: > 0 } ? links : null, self, charId, messageId);
+            var line = new ChatLineView(at ?? DateTime.Now, channel, name, text, channelNumber, links is { Count: > 0 } ? links : null, self, charId, messageId, notice);
             var index = _lines.Length;
             while (index > 0 && _lines[index - 1].At > line.At) index--; // history goes before the newer lines
             var next = new ChatLineView[_lines.Length + 1];

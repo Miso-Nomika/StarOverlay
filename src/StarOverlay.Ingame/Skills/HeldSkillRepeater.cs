@@ -87,26 +87,17 @@ static partial class HeldSkillRepeater
     static readonly Dictionary<int, float> Reported = new();
 
     // the development build's extra code (logs, diagnostics) lives in HeldSkillRepeater.Dev.cs; without it these calls are not in the program
-    static partial void SyncPlayLog(bool needed);
+    static partial void SyncPressLog(bool needed);
     static partial void DevFrameTest();
     static partial void DevProveKeyIds(int action, KeyWatch watch, bool down, bool mouse);
     static partial void DevFocusBack(bool focusBack, ZInputManager input, bool anyKey);
     static partial void DevUnhandledLog(float now, int action, KeyWatch watch, bool gameDown, bool physicalDown, ZInputManager input, bool anyKey);
     static partial void DevPressForGame(string result, int action, bool gameDown);
     static partial void DevConditionReady(int id, SkillControlData data, bool usable);
-    static partial void DevConditionRule(int idA, int index, Rule rule, int stacks, int idD);
-    // what became of a press for the rules (the text is made in HeldSkillRepeater.Dev.cs, only while the packet viewer is on)
-    const int OutcomeGaveUp = 0, OutcomeFired = 1, OutcomeGaveUpWait = 2, OutcomeNoRule = 3;
-    static partial void DevConditionOutcome(int idA, int what, int idD = 0, bool fired = false);
-    static partial void DevConditionWait(int idA, int idD);
-    static partial void DevWaitCheck(int idA, int idD, bool shownOff);
-    static partial void DevOutsideFire(SkillControlData skillEnt);
-    static partial void DevRuleBuff(int buffId, string text);
     static partial void DevConditionGiveUp(int idD, int idA);
     static partial void DevConditionFired(int idA, int idD, bool fired, SkillControlData dData, SkillControlData aData);
     static partial void DevKeyUpEnded(int action);
     static partial void DevNoFire(int slot, int known, Hold waiting);
-    static partial void DevOpenGate(SkillControlData skillEnt);
     static partial void DevHoldPress(SkillControlData skillEnt, int slot, int skill, Hold hold);
     static partial void DevCacheInput(int slotId);
     static partial void DevHoldEnded(Hold hold);
@@ -161,7 +152,7 @@ static partial class HeldSkillRepeater
     }
 
     /// <summary>
-    /// The press hooks (and in a development build the play log, while the packet viewer is on) are in while one of the two plugins needs them and are taken out when neither does; the hook of the
+    /// The press hooks (and in a development build the log of the game's answer to a press, while the packet viewer is on) are in while one of the two plugins needs them and are taken out when neither does; the hook of the
     /// buffs only while "연속 입력" has a rule by a buff.
     /// </summary>
     static void HookIfNeeded()
@@ -170,7 +161,7 @@ static partial class HeldSkillRepeater
         if (needed && !_patched) Patch();
         else if (!needed && _patched && !_off) Unhook();
         SetBuffHook(_active && _buffRules);
-        SyncPlayLog(needed);
+        SyncPressLog(needed);
     }
 
     static void Report(int skillId)

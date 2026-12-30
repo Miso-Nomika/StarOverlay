@@ -13,11 +13,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Data\ImagineSeed.json">
-      <LogicalName>StarOverlay.Game.Data.ImagineSeed.json</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Data\AccessoryOptions.txt">
-      <LogicalName>StarOverlay.Game.Data.AccessoryOptions.txt</LogicalName>
+    <EmbeddedResource Include="Data\GearJobs.txt">
+      <LogicalName>StarOverlay.Game.Data.GearJobs.txt</LogicalName>
     </EmbeddedResource>
     <Content Include="Data\BuffText.ko.json" Link="BuffText.ko.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Data\BuffNames.confirmed.json" Link="BuffNames.confirmed.json" CopyToOutputDirectory="PreserveNewest" />

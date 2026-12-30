@@ -48,9 +48,7 @@ public static class LiveCombat
     static string _place = "";
     static string _location = "";
     static int _recordable;
-    static int _sceneId;
     static int _sceneChanges;
-    static int _encounterEnds;
     static long _scheduledEndTicks;
     static int _combatEpoch;
     static int _combatArm;
@@ -96,8 +94,6 @@ public static class LiveCombat
 
     public static int SceneChanges => Volatile.Read(ref _sceneChanges);
 
-    public static int EncounterEnds => Volatile.Read(ref _encounterEnds);
-
     public static int CombatEpoch => Volatile.Read(ref _combatEpoch);
 
     public static int CombatArm => Volatile.Read(ref _combatArm);
@@ -141,27 +137,15 @@ public static class LiveCombat
     public static void SetStarted(DateTime started) =>
         Volatile.Write(ref _startedTicks, started.ToUniversalTime().Ticks);
 
-    public static void NoteScene(int sceneId)
-    {
-        if (sceneId <= 0) return;
-        var previous = Interlocked.Exchange(ref _sceneId, sceneId);
-        if (previous > 0 && previous != sceneId)
-            Interlocked.Increment(ref _sceneChanges);
-    }
-
+    /// <summary>The player came to another place (or another channel of it): the meter starts fresh.</summary>
     public static void NoteMap() => Interlocked.Increment(ref _sceneChanges);
 
-    public static void NoteEncounterEnd(EncounterEndKind kind = EncounterEndKind.None)
-    {
-        Volatile.Write(ref _endKind, (int)kind);
-        Interlocked.Increment(ref _encounterEnds);
-    }
-
+    /// <summary>The fight ends after the delay. While an end is waiting the first signal decides its reason and its time (a boss kill, then the dungeon end).</summary>
     public static void ScheduleEncounterEnd(TimeSpan delay, EncounterEndKind kind = EncounterEndKind.None)
     {
-        var due = DateTime.UtcNow.Add(delay).Ticks;
-        if (Volatile.Read(ref _scheduledEndTicks) == 0) Volatile.Write(ref _endKind, (int)kind); // the first reason stays while an end is waiting (a boss kill, then the dungeon end)
-        Volatile.Write(ref _scheduledEndTicks, due);
+        if (Volatile.Read(ref _scheduledEndTicks) != 0) return;
+        Volatile.Write(ref _endKind, (int)kind);
+        Volatile.Write(ref _scheduledEndTicks, DateTime.UtcNow.Add(delay).Ticks);
     }
 
     /// <summary>The reason of an end that is waiting changes when news arrives a moment later (the vault end signal comes just before its "all enemies down").</summary>
@@ -191,9 +175,7 @@ public static class LiveCombat
         _place = "";
         _location = "";
         _recordable = 0;
-        _sceneId = 0;
         _sceneChanges = 0;
-        _encounterEnds = 0;
         _scheduledEndTicks = 0;
         _combatEpoch = 0;
         _combatArm = 0;

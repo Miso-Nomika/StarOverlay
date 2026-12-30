@@ -234,7 +234,7 @@
                     <DataTemplate x:DataType="vm:SpecRowViewModel">
                       <StackPanel Margin="2,3" Spacing="1">
                         <TextBlock Text="{Binding Title}" FontWeight="Bold"/>
-                        <TextBlock Text="{Binding Detail}" FontSize="12" Opacity="0.6" FontWeight="Normal"/>
+                        <TextBlock Text="{Binding Detail}" IsVisible="{Binding HasDetail}" FontSize="12" Opacity="0.6" FontWeight="Normal"/>
                       </StackPanel>
                     </DataTemplate>
                   </ListBox.ItemTemplate>

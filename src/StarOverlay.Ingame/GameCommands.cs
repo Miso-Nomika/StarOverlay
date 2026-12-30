@@ -93,6 +93,6 @@ static class GameCommands
     {
         var parts = (args ?? "").Split('|');
         if (parts.Length < 3 || !long.TryParse(parts[1], out var msgId) || !int.TryParse(parts[2], out var ordinal)) return (false, "형식: 채널|메시지 id|순번");
-        return ItemLink.OpenPosition(parts[0], msgId, ordinal) ? (true, "ok") : (false, "failed");
+        return ItemLink.OpenShared(parts[0], msgId, ordinal, master: false) ? (true, "ok") : (false, "failed");
     }
 }

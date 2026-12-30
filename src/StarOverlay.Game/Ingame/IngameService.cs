@@ -491,6 +491,9 @@ public sealed class IngameService : IDisposable
             case MessageType.Cmd when message.Cmd is { Action: CommandAction.ChatResync } resync:
                 _chat.RequestFull(resync.Window, resync.Key ?? ""); // only the chat goes again, not the snapshot
                 break;
+            case MessageType.Cmd when message.Cmd is { Action: CommandAction.ClientNotice } notice:
+                ChatPhrases.AddClientNotice(notice.Value ?? "");
+                break;
             case MessageType.Cmd when message.Cmd is { Action: CommandAction.RowsResync } resync:
                 _feeds.RequestFull(resync.Window, resync.Key ?? ""); // only the rows of that list go again, not the snapshot
                 break;

@@ -18,7 +18,8 @@ namespace StarOverlay.Ingame;
 /// </summary>
 static class TableDump
 {
-    sealed record Spec(string Table, string[] Fields);
+    /// <param name="Optional">A small table the game itself reads only when it needs it: it is loaded here when it is not in memory yet, and when that fails the others are saved without it (it is asked for again at the next start).</param>
+    sealed record Spec(string Table, string[] Fields, bool Optional = false);
 
     static readonly Spec[] Specs =
     [
@@ -35,10 +36,11 @@ static class TableDump
         new("MonsterTable", ["Id", "MonsterType"]),
 #endif
         new("ItemTable", ["Id", "Name", "Quality", "Description", "Icon"]),
-        new("EquipTable", ["Id", "EquipPart", "EquipProfession", "AdvancedAttrLibId"]),
-        new("EquipAttrLibTable", ["Id", "AttrLibId", "AttrEffect"]),
+        new("EquipTable", ["Id", "EquipPart", "EquipProfession"]),
         new("RecountTable", ["Id", "RecountName", "DamageId"]),
         new("DamageAttrTable", ["Id", "TypeEnum"]),
+        new("ChatHyperlink", ["Id", "Type", "Content", "IsShowInsystem", "ChannelId"], Optional: true),
+        new("UnionBuildingTable", ["Id", "BuildingName"], Optional: true),
     ];
 
     const float StartDelay = 15f;      // seconds with the chat bar on the screen (the game has logged in and loaded its tables)
@@ -179,7 +181,8 @@ static class TableDump
             var spec = Specs[_table];
             if (_rows == null)
             {
-                OpenTable(spec);
+                if (spec.Optional) OpenOptional(spec);
+                else OpenTable(spec, load: false);
                 if (_phase != Phase.Reading) return;
             }
 
@@ -187,7 +190,7 @@ static class TableDump
                 _current.Add(ReadRow(spec, _rows[_row++]));
 
             if (_row < _rows.Count) return;
-            _data[spec.Table] = _current;
+            if (_current != null) _data[spec.Table] = _current;
             _rows = null;
             if (++_table < Specs.Length) continue;
             _phase = Phase.Writing;
@@ -200,30 +203,53 @@ static class TableDump
         }
     }
 
-    static void OpenTable(Spec spec)
+    static void OpenOptional(Spec spec)
+    {
+        string problem = null;
+        try
+        {
+            problem = OpenTable(spec, load: true);
+        }
+        catch (Exception e)
+        {
+            problem = e.GetType().Name;
+        }
+
+        if (problem == null) return;
+        Skipped.Add(problem);
+        _rows = new List<object>();
+        _row = 0;
+        _current = null; // not saved
+    }
+
+    static string Missing(Spec spec, string reason)
+    {
+        if (!spec.Optional) Fail(reason);
+        return reason;
+    }
+
+    /// <summary>Starts reading a table; what is wrong with it, or null.</summary>
+    static string OpenTable(Spec spec, bool load)
     {
         var type = _types.FirstOrDefault(t => t.Name == spec.Table + "Base" && t.Namespace == "Bokura")
             ?? _types.FirstOrDefault(t => t.Name == spec.Table + "Base");
         if (type == null)
         {
-            Fail(spec.Table + ": type not found");
-            return;
+            return Missing(spec, spec.Table + ": type not found");
         }
 
         var get = type.GetMethod("GetTable", BindingFlags.Public | BindingFlags.Static, null, [typeof(bool)], null);
-        var table = get?.Invoke(null, [false]);
+        var table = get?.Invoke(null, [load]);
         var values = table?.GetType().GetProperty("Values", BindingFlags.Public | BindingFlags.Instance)?.GetValue(table);
         if (values == null)
         {
-            Fail(spec.Table + ": no table in memory yet");
-            return;
+            return Missing(spec, spec.Table + ": no table in memory yet");
         }
 
         var enumerator = values.GetType().GetMethod("GetEnumerator", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)?.Invoke(values, null);
         if (enumerator == null)
         {
-            Fail(spec.Table + ": cannot enumerate");
-            return;
+            return Missing(spec, spec.Table + ": cannot enumerate");
         }
 
         var next = enumerator.GetType().GetMethod("MoveNext", BindingFlags.Public | BindingFlags.Instance);
@@ -232,8 +258,7 @@ static class TableDump
         while ((bool)next.Invoke(enumerator, null)) rows.Add(current.GetValue(enumerator));
         if (rows.Count == 0)
         {
-            Fail(spec.Table + ": empty");
-            return;
+            return Missing(spec, spec.Table + ": empty");
         }
 
         _props = spec.Fields.Select(f => rows[0].GetType().GetProperty(f, BindingFlags.Public | BindingFlags.Instance)).ToArray();
@@ -242,6 +267,7 @@ static class TableDump
         _rows = rows;
         _row = 0;
         _current = new List<Dictionary<string, object>>(rows.Count);
+        return null;
     }
 
     static Dictionary<string, object> ReadRow(Spec spec, object row)
@@ -314,6 +340,7 @@ static class TableDump
             var options = new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, Indented = false };
             foreach (var spec in Specs)
             {
+                if (!data.ContainsKey(spec.Table)) continue;
                 using var stream = File.Create(Path.Combine(tmp, spec.Table + ".json"));
                 using var writer = new Utf8JsonWriter(stream, options);
                 writer.WriteStartObject();
@@ -344,7 +371,7 @@ static class TableDump
                 writer.WriteString("lang", UnityEngine.Application.systemLanguage.ToString());
                 writer.WriteString("dumpedAt", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
                 writer.WriteStartObject("counts");
-                foreach (var spec in Specs) writer.WriteNumber(spec.Table, data[spec.Table].Count);
+                foreach (var pair in data) writer.WriteNumber(pair.Key, pair.Value.Count);
                 writer.WriteEndObject();
                 writer.WriteStartArray("skipped");
                 foreach (var item in skipped) writer.WriteStringValue(item);
@@ -354,7 +381,7 @@ static class TableDump
 
             if (Directory.Exists(root)) Directory.Delete(root, true);
             Directory.Move(tmp, root);
-            Plugin.L.LogInfo("tables: saved " + string.Join(", ", Specs.Select(s => s.Table + "=" + data[s.Table].Count)));
+            Plugin.L.LogInfo("tables: saved " + string.Join(", ", data.Select(pair => pair.Key + "=" + pair.Value.Count)));
             link.Send(new Envelope { T = MessageType.TablesDone, Written = true });
         }
         catch (Exception e)
